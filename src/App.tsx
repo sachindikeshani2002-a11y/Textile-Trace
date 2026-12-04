@@ -113,7 +113,7 @@ export default function App() {
   useEffect(() => {
     window.scrollTo(0, 0);
 
-    document.title = `ThreadTrace — ${
+    document.title = `Textile Trace — ${
       pathname
         .split('/')
         .filter(Boolean)
