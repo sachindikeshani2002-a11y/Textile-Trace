@@ -1,9 +1,0 @@
-node_modules/
-dist/
-*.local
-test-results/
-scripts/.smoke.cjs
-*.tsbuildinfo
-
-.env
-backend/.env
