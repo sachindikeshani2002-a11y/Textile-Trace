@@ -1,0 +1,33 @@
+import cors from 'cors';
+import express from 'express';
+import { env } from './config/env.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import { notFound } from './middleware/notFound.js';
+import healthRoutes from './routes/healthRoutes.js';
+
+const app = express();
+const allowedOrigins = new Set([env.frontendOrigin]);
+
+if (env.nodeEnv !== 'production') {
+  allowedOrigins.add('http://127.0.0.1:5173');
+  allowedOrigins.add('http://localhost:5173');
+}
+
+app.disable('x-powered-by');
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) {
+      callback(null, true);
+      return;
+    }
+
+    callback(Object.assign(new Error('Origin is not allowed by CORS.'), { status: 403 }));
+  },
+}));
+app.use(express.json({ limit: '1mb' }));
+
+app.use('/api/v1/health', healthRoutes);
+app.use(notFound);
+app.use(errorHandler);
+
+export default app;

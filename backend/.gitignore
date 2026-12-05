@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.npm-cache/
+.cache/
+coverage/
+*.tsbuildinfo
+*.log
+*.tmp
+*.temp
+*.swp
+tmp/
+temp/
