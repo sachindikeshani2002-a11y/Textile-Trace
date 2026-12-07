@@ -1,6 +1,9 @@
 import dotenv from 'dotenv';
+import { fileURLToPath } from 'node:url';
 
-dotenv.config({ quiet: true });
+// Resolves to backend/.env in both src/config and compiled dist/config.
+// Existing process variables retain precedence, regardless of the launch directory.
+dotenv.config({ path: fileURLToPath(new URL('../../.env', import.meta.url)), quiet: true });
 
 const portValue = process.env.PORT ?? '5000';
 const port = Number(portValue);

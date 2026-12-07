@@ -1,12 +1,13 @@
 # Textile Trace Backend
 
-Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Step 1 provides only an HTTP server and a public health check. Database connectivity and business APIs are reserved for later steps.
+Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Business APIs are reserved for later steps.
 
 ## Technology stack
 
 - Node.js 22 or newer and npm
 - Express.js with TypeScript and ES modules
 - CORS middleware and dotenv environment loading
+- Mongoose for MongoDB Atlas connectivity
 - tsx for development reloads; TypeScript compiler for production builds
 - Node.js test runner for HTTP checks
 
@@ -23,19 +24,70 @@ On Windows PowerShell, use `npm.cmd` if execution policy blocks `npm.ps1`.
 
 ## Environment configuration
 
-The server works with development defaults without an `.env` file. Optionally copy `.env.example` to `.env` inside `backend/` and adjust values:
+The server requires `MONGODB_URI`. Keep your existing `.env` inside `backend/`; do not overwrite it. Only if `.env` does not exist, copy `.env.example` to `.env`, then replace the placeholders locally:
 
 ```ini
 PORT=5000
 NODE_ENV=development
 FRONTEND_URL=http://127.0.0.1:5173
+MONGODB_URI=mongodb+srv://<database-user>:<url-encoded-password>@<cluster-host>/textiletrace?retryWrites=true&w=majority
 ```
 
 Existing process environment variables take precedence over `.env`. `PORT` must be an integer from 1 to 65535. `NODE_ENV` accepts `development`, `test`, or `production`. `FRONTEND_URL` must be an HTTP(S) origin without credentials, a path, query, or fragment. Invalid settings fail at startup.
 
 Development and test environments allow both `http://127.0.0.1:5173` and `http://localhost:5173`, plus the configured `FRONTEND_URL`. Production allows only the configured origin. Requests without an Origin header, such as command-line health checks, are supported. CORS is browser access configuration; it does not replace authentication.
 
-No credentials or database variables are needed. Real `.env` files, dependencies, build output, caches, and temporary files are ignored by `backend/.gitignore`.
+Real `.env` files, dependencies, build output, caches, and temporary files are ignored by `backend/.gitignore`. Never share or commit your real URI, credentials, or `.env` contents. Check the ignore rule without displaying file contents:
+
+```sh
+git check-ignore .env
+```
+
+## MongoDB Atlas setup
+
+1. Open your existing Atlas project and cluster. In **Connect**, select **Drivers** and Node.js to obtain the connection string template.
+2. Use the existing application database user and approved network access. The application user should have only the access needed for the application database. This step does not create an administrative user or change database roles, users, or Atlas permissions.
+3. In your local `.env`, set `MONGODB_URI` to the connection string using that database user's credentials and the application database name (for example, `textiletrace`). Percent-encode special characters in the username or password. An Atlas account login is separate from a database user.
+4. Confirm that the machine's outbound IP is already allowed by the project's IP access list. If existing access is insufficient, ask the project owner to resolve it through your normal access process. Do not grant broad network access to work around a connection error.
+5. Keep `.env` in `backend/`. The loader resolves this file relative to the module, in both source and compiled code, even when launched from the repository root. The placeholder in `.env.example` is not a working connection string.
+
+See the official [Atlas driver connection instructions](https://www.mongodb.com/docs/atlas/driver-connection/) and [connection troubleshooting guide](https://www.mongodb.com/docs/atlas/troubleshoot-connection/).
+
+Startup validates that the URI is present and uses `mongodb://` or `mongodb+srv://`, then awaits `mongoose.connect()` before opening the HTTP listener. Server selection uses a 10-second timeout; DNS resolution can take longer. Successful startup prints `MongoDB connected.` followed by the HTTP listening message, without printing the URI or credentials. Initial connection failure prints a safe diagnostic, closes any database connection, and exits non-zero. Check the URI locally, database user credentials, cluster availability, DNS, and existing Atlas IP access when troubleshooting. Raw driver errors are intentionally not logged because they may include sensitive details.
+
+SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. This step does not create models, collections, or business records. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
+
+The application always selects `textiletrace` using the driver's `dbName` option, including when the URI omits the database or names a different one. Explicit `authSource` is preserved. Atlas SCRAM authentication defaults to `admin` when no authentication source is specified; this is separate from the application database.
+
+Both Atlas URI formats are supported. SRV format discovers hosts and options through SRV/TXT records. Standard format must come directly from Atlas with its seed hostnames, ports, replica set, and authentication options. Do not replace SRV with guessed hostnames or literal IPs. Standard format still needs A/AAAA host lookups. TLS is required for both formats, and insecure certificate/hostname options are rejected.
+
+### Connection diagnostic
+
+From `backend/`, run this non-destructive diagnostic using your existing `.env`:
+
+```sh
+npm run db:diagnose
+```
+
+On Windows PowerShell, `npm.cmd run db:diagnose` avoids execution-policy issues. This command uses `tsx` directly and needs no prior build. It prints only stage results and seed numbers, suppressing the URI, credentials, hostnames, addresses, TXT values, and raw errors. It checks configuration, SRV/TXT when applicable, seed address resolution, TCP, and verified TLS. If any seed passes, it attempts a driver connection and a read-only `{ ping: 1 }` against `textiletrace`, then closes the connection. No models, collections, indexes, or documents are created. Ping confirms connectivity, not application read/write permissions. Any failed probe returns a non-zero exit status, even if a different seed permits ping. A 45-second limit bounds the diagnostic.
+
+To use compiled JavaScript after `npm run build`, the equivalent command is `node dist/scripts/diagnoseMongo.js`. Server startup continues to await the Mongoose connection before accepting HTTP requests.
+
+| Diagnostic | Meaning and next action |
+| --- | --- |
+| Configuration | Check the Atlas-provided URI and percent-encoding locally. The diagnostic never echoes invalid input. |
+| DNS | Resolution failed before authentication. Use a trusted network with working DNS, or an approved resolver reachable from this network. Standard URIs avoid SRV/TXT only. |
+| TCP | A seed port was refused, reset, or unreachable. Check outbound firewall/VPN policy, the Atlas-provided ports, cluster state, and Atlas Network Access. |
+| TLS | TCP may be reachable while TLS fails. Check system time, trusted CAs, TLS inspection, and whether Atlas closes the handshake because of access restrictions. Keep certificate and hostname validation enabled. |
+| Authentication | The server explicitly rejected authentication. Check the database user, encoded password, and `authSource`; the Atlas account login is separate. |
+| Authorization | The authenticated user lacks the required database permission. Check access to `textiletrace` without granting broad roles. |
+| Timeout | A timeout alone cannot distinguish an Atlas IP access list mismatch, blocked traffic, or an unavailable cluster. Check each directly. |
+
+After changing networks, verify the current **public egress IP** in Atlas **Network Access** for the project containing `TextileTraceCluster`. Use a narrow approved entry, not broad internet access. A local Wi-Fi/hotspot address is not the public egress address. A mobile hotspot or another trusted, permitted network is a practical comparison when the current network restricts DNS or MongoDB traffic. Application code cannot lift those restrictions, and DNS overrides cannot repair blocked TCP or failed TLS.
+
+### Optional DNS override
+
+Leave `MONGODB_DNS_SERVERS` unset or empty to retain system DNS. If an administrator supplies a reachable, approved resolver, optionally set this variable to its IP address, or a comma-separated list of resolver IP addresses. You can set it in the process environment without changing `.env`. No resolver or network address is hardcoded. The override configures the driver's SRV/TXT resolver and a custom A/AAAA socket lookup; Node's `dns.setServers()` alone does not affect the OS `dns.lookup()` used by TCP sockets. SRV/TXT defaults change process-wide when an override is enabled. Remove the override and restart to return to system defaults. Do not force an unreachable public DNS server on a restricted network.
 
 ## Run the server
 
@@ -57,7 +109,7 @@ To run in production mode, set `NODE_ENV=production` and `FRONTEND_URL` to the f
 
 ## Initial API contract
 
-`GET /api/v1/health` is public and requires neither authentication nor a database. A successful request returns HTTP 200 with JSON:
+`GET /api/v1/health` remains public and its response is unchanged. Production server startup requires a successful database connection first. The endpoint itself is a liveness check; it does not query MongoDB or report ongoing database readiness. A successful request returns HTTP 200 with JSON:
 
 ```json
 {
@@ -91,6 +143,9 @@ Centralized middleware returns the same JSON error envelope for malformed JSON (
 ```text
 src/
   config/env.ts                 Environment loading and validation
+  config/db.ts                  Reusable MongoDB connection and safe errors
+  config/mongoConfig.ts         URI validation, database/TLS options, optional DNS
+  config/mongoErrors.ts         Safe nested driver error classification
   controllers/healthController.ts
   middleware/errorHandler.ts
   middleware/notFound.ts
@@ -100,7 +155,10 @@ src/
   validators/                   Placeholder for later steps
   app.ts                        Express app without opening a port
   server.ts                     HTTP listener and shutdown handling
+  scripts/diagnoseMongo.ts       Read-only DNS/TCP/TLS and database ping checks
 tests/health.test.mjs            HTTP integration checks
+tests/db.test.mjs                Database configuration and startup checks
+tests/mongo-diagnostics.test.mjs Diagnostics, redaction, DNS overrides, and TLS checks
 ```
 
 Local TypeScript imports use `.js` extensions so compiled output runs directly as Node.js ES modules. Placeholder folders contain only `.gitkeep` files.
@@ -109,15 +167,18 @@ Local TypeScript imports use `.js` extensions so compiled output runs directly a
 
 ```sh
 npm run typecheck
+npm run build
 npm test
 ```
 
-`npm test` builds the backend and tests health responses, both frontend origins and their preflight requests, rejected origins, unknown routes, malformed JSON, and body size limits using a temporary local HTTP port. Tests do not use a database.
+`npm test` builds the backend and tests health responses, both frontend origins and their preflight requests, rejected origins, unknown routes, malformed JSON, and body size limits using a temporary local HTTP port. Database checks cover missing/blank/unsupported URIs, awaited connections, timeout configuration, safe errors, cleanup, and subprocess startup failures with non-zero exits. A mocked startup check verifies connection-before-listen ordering and cleanup on an occupied port. Automated tests use synthetic settings and mocked connections; they do not contact Atlas or use local database credentials.
+
+To verify the real connection separately, run `npm run db:diagnose`. Success includes `PASS MongoDB connection and read-only ping: textiletrace.` For the application startup check, run `npm start` after building, confirm `MongoDB connected.` appears before the listening message, then request `/api/v1/health` using the command above. Stop with Ctrl+C. No credentials need to be printed or supplied as command-line arguments.
 
 ## Development phases
 
-1. Initial setup: server, configuration, health endpoint, build scripts, and checks (this step).
-2. MongoDB Atlas connection and configuration (next step, not implemented).
+1. Initial setup: server, configuration, health endpoint, build scripts, and checks (complete).
+2. MongoDB Atlas connection and configuration (implemented).
 3. Later approved steps: authentication and organisation permissions; products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
 
-The frontend routes and data types were inspected read-only from the `frontend` Git branch. No frontend integration or UI changes are part of Step 1.
+No authentication, user models, product APIs, or frontend changes are part of Step 2.
