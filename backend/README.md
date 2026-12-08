@@ -1,6 +1,6 @@
 # Textile Trace Backend
 
-Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Business APIs are reserved for later steps.
+Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Business APIs are reserved for later steps.
 
 ## Technology stack
 
@@ -9,7 +9,7 @@ Backend foundation for Textile Trace, a role-based textile Digital Product Passp
 - CORS middleware and dotenv environment loading
 - Mongoose for MongoDB Atlas connectivity
 - tsx for development reloads; TypeScript compiler for production builds
-- Node.js test runner for HTTP checks
+- Node.js test runner for HTTP, database configuration, and model checks
 
 ## Installation
 
@@ -89,6 +89,30 @@ After changing networks, verify the current **public egress IP** in Atlas **Netw
 
 Leave `MONGODB_DNS_SERVERS` unset or empty to retain system DNS. If an administrator supplies a reachable, approved resolver, optionally set this variable to its IP address, or a comma-separated list of resolver IP addresses. You can set it in the process environment without changing `.env`. No resolver or network address is hardcoded. The override configures the driver's SRV/TXT resolver and a custom A/AAAA socket lookup; Node's `dns.setServers()` alone does not affect the OS `dns.lookup()` used by TCP sockets. SRV/TXT defaults change process-wide when an override is enabled. Remove the override and restart to return to system defaults. Do not force an unreachable public DNS server on a restricted network.
 
+## Step 3: identity and organisation models
+
+- `User` stores `fullName`, normalized unique `email`, `passwordHash`, `status`, `emailVerified`, and `platformRole`. Account status defaults to `pending`, email verification to `false`, and platform role to `user`. The separate `platform_admin` role does not create memberships or grant organisation roles automatically.
+- `Organisation` stores `name`, `type` (`manufacturer`, `supplier`, `certifier`, or `retailer`), normalized `contactEmail`, `country`, `address`, and `status` (default `pending`). These contact and identity fields are required. Name and type/status indexes support lookups; organisation names and contact emails are intentionally not unique.
+- `Membership` links `userId` and `organisationId` ObjectId references, with a per-organisation `role` and `status` (default `pending`). Roles are `manufacturer`, `supplier`, `certifier`, `retailer`, and `organization_admin`. A compound unique index on `{ userId, organisationId }` prevents duplicate pairs across all roles and statuses, including revoked memberships. Change or reactivate the existing membership instead of inserting a duplicate. An organisation/status index supports member listings.
+
+Users can belong to several organisations with different roles. User and organisation statuses accept `active`, `pending`, and `suspended`; membership statuses accept `active`, `pending`, and `revoked`. All three schemas enable `createdAt`/`updatedAt` timestamps and export inferred TypeScript record types. Text fields have length limits and whitespace trimming. ObjectId paths validate identifier format; references do not themselves prove that the target document exists. Future write services must check referenced records and use `runValidators: true` for query updates.
+
+The User schema accepts encoded bcrypt hashes (cost 10–31) or Argon2id hashes; it does not generate or verify hashes. Ordinary Mongoose queries, including lean queries and populated User references, exclude `passwordHash` through `select: false`. Explicit internal selection with `.select('+passwordHash')` is possible for future credential verification. `toJSON()` and `toObject()` also remove the hash from documents, including explicitly selected hashes. Explicitly selected lean results and aggregation/raw collection access bypass document serialization; future response code must never return those sensitive fields directly. No plaintext password field, hashing, login, registration, administrator API, or permissions are implemented here.
+
+Unique constraints are database indexes, not Mongoose validators: indexes must exist before accepting writes, and duplicate key errors use MongoDB code `11000`. These models are not imported into server startup in Step 3, so the existing connection and health endpoint do not create model collections or indexes. No model data or indexes are applied to Atlas by this implementation or its default tests.
+
+### Optional local model integration test
+
+The default model tests use validation and mocked driver boundaries without a database or `.env`. To additionally verify real database uniqueness, projections, population, and timestamps, start a local disposable MongoDB instance yourself and set only this dedicated test variable:
+
+```powershell
+$env:TEXTILE_TRACE_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'
+npm test
+Remove-Item Env:TEXTILE_TRACE_TEST_MONGODB_URI
+```
+
+This opt-in test accepts only loopback MongoDB URIs without credentials, options, or a database name. It creates a randomly named `textile_trace_test_*` database containing synthetic records, explicitly builds indexes, and drops only that database afterward. It never uses `MONGODB_URI` or Atlas. Without the dedicated variable, the integration test is reported as skipped.
+
 ## Run the server
 
 Development with automatic reload:
@@ -149,7 +173,9 @@ src/
   controllers/healthController.ts
   middleware/errorHandler.ts
   middleware/notFound.ts
-  models/                       Placeholder for later steps
+  models/User.ts                User identity and separate platform role
+  models/Organisation.ts        Organisation details and type
+  models/Membership.ts          Per-organisation user roles and unique membership pair
   routes/healthRoutes.ts
   services/                     Placeholder for later steps
   validators/                   Placeholder for later steps
@@ -159,6 +185,8 @@ src/
 tests/health.test.mjs            HTTP integration checks
 tests/db.test.mjs                Database configuration and startup checks
 tests/mongo-diagnostics.test.mjs Diagnostics, redaction, DNS overrides, and TLS checks
+tests/models.test.mjs            Offline schema validation, projections, and serialization
+tests/models.integration.test.mjs Optional isolated local MongoDB integration checks
 ```
 
 Local TypeScript imports use `.js` extensions so compiled output runs directly as Node.js ES modules. Placeholder folders contain only `.gitkeep` files.
@@ -171,7 +199,7 @@ npm run build
 npm test
 ```
 
-`npm test` builds the backend and tests health responses, both frontend origins and their preflight requests, rejected origins, unknown routes, malformed JSON, and body size limits using a temporary local HTTP port. Database checks cover missing/blank/unsupported URIs, awaited connections, timeout configuration, safe errors, cleanup, and subprocess startup failures with non-zero exits. A mocked startup check verifies connection-before-listen ordering and cleanup on an occupied port. Automated tests use synthetic settings and mocked connections; they do not contact Atlas or use local database credentials.
+`npm test` builds the backend and tests health responses, both frontend origins and their preflight requests, rejected origins, unknown routes, malformed JSON, and body size limits using a temporary local HTTP port. Database checks cover missing/blank/unsupported URIs, awaited connections, timeout configuration, safe errors, cleanup, and subprocess startup failures with non-zero exits. A mocked startup check verifies connection-before-listen ordering and cleanup on an occupied port. Model tests cover required fields, enums, email normalization, field limits, malformed ObjectIds, encoded hash validation, password exclusion in actual Mongoose query projections, document serialization, index declarations, and independent organisation/platform roles. Automated tests use synthetic settings and mocked connections; they do not contact Atlas or use local database credentials. The optional local integration test described above verifies database index enforcement when explicitly enabled.
 
 To verify the real connection separately, run `npm run db:diagnose`. Success includes `PASS MongoDB connection and read-only ping: textiletrace.` For the application startup check, run `npm start` after building, confirm `MongoDB connected.` appears before the listening message, then request `/api/v1/health` using the command above. Stop with Ctrl+C. No credentials need to be printed or supplied as command-line arguments.
 
@@ -179,6 +207,7 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 
 1. Initial setup: server, configuration, health endpoint, build scripts, and checks (complete).
 2. MongoDB Atlas connection and configuration (implemented).
-3. Later approved steps: authentication and organisation permissions; products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
+3. User, Organisation, and Membership models, validation, and tests (implemented).
+4. Later approved steps: authentication and organisation permissions; products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
 
-No authentication, user models, product APIs, or frontend changes are part of Step 2.
+Step 3 adds data models only. Authentication, registration, hashing, administrator APIs, product APIs, and frontend changes remain outside this step.
