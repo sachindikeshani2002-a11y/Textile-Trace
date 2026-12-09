@@ -5,3 +5,5 @@ dist/
 .env
 .env.*
 !.env.example
+# Keep backend source changes visible even when a local Git exclude hides this directory.
+!/backend/

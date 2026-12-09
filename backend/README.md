@@ -1,6 +1,6 @@
 # Textile Trace Backend
 
-Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Business APIs are reserved for later steps.
+Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Organisation authorization and business APIs are reserved for later steps.
 
 ## Technology stack
 
@@ -8,6 +8,7 @@ Backend foundation for Textile Trace, a role-based textile Digital Product Passp
 - Express.js with TypeScript and ES modules
 - CORS middleware and dotenv environment loading
 - Mongoose for MongoDB Atlas connectivity
+- bcryptjs for password hashing; jsonwebtoken for access tokens; express-rate-limit for authentication limits
 - tsx for development reloads; TypeScript compiler for production builds
 - Node.js test runner for HTTP, database configuration, and model checks
 
@@ -24,16 +25,19 @@ On Windows PowerShell, use `npm.cmd` if execution policy blocks `npm.ps1`.
 
 ## Environment configuration
 
-The server requires `MONGODB_URI`. Keep your existing `.env` inside `backend/`; do not overwrite it. Only if `.env` does not exist, copy `.env.example` to `.env`, then replace the placeholders locally:
+The server requires `MONGODB_URI` and `JWT_SECRET`. Keep your existing `.env` inside `backend/`; do not overwrite it. Only if `.env` does not exist, copy `.env.example` to `.env`, then replace the placeholders locally. This implementation does not change your actual `.env`; supply `JWT_SECRET` through your private runtime environment before starting:
 
 ```ini
 PORT=5000
 NODE_ENV=development
 FRONTEND_URL=http://127.0.0.1:5173
+JWT_SECRET=<replace-with-64-random-hex-characters>
 MONGODB_URI=mongodb+srv://<database-user>:<url-encoded-password>@<cluster-host>/textiletrace?retryWrites=true&w=majority
 ```
 
 Existing process environment variables take precedence over `.env`. `PORT` must be an integer from 1 to 65535. `NODE_ENV` accepts `development`, `test`, or `production`. `FRONTEND_URL` must be an HTTP(S) origin without credentials, a path, query, or fragment. Invalid settings fail at startup.
+
+`JWT_SECRET` must be 32 cryptographically random bytes encoded as exactly 64 hexadecimal characters. Missing, malformed, and obvious repeated values fail before the server connects or listens, in every environment. Generate a private value locally with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and put it in your secret manager or process environment; never share the output or commit it. There is no default signing secret or authentication bypass. Changing the key invalidates every previously issued token. The standalone MongoDB diagnostic does not require this authentication key.
 
 Development and test environments allow both `http://127.0.0.1:5173` and `http://localhost:5173`, plus the configured `FRONTEND_URL`. Production allows only the configured origin. Requests without an Origin header, such as command-line health checks, are supported. CORS is browser access configuration; it does not replace authentication.
 
@@ -55,7 +59,7 @@ See the official [Atlas driver connection instructions](https://www.mongodb.com/
 
 Startup validates that the URI is present and uses `mongodb://` or `mongodb+srv://`, then awaits `mongoose.connect()` before opening the HTTP listener. Server selection uses a 10-second timeout; DNS resolution can take longer. Successful startup prints `MongoDB connected.` followed by the HTTP listening message, without printing the URI or credentials. Initial connection failure prints a safe diagnostic, closes any database connection, and exits non-zero. Check the URI locally, database user credentials, cluster availability, DNS, and existing Atlas IP access when troubleshooting. Raw driver errors are intentionally not logged because they may include sensitive details.
 
-SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. This step does not create models, collections, or business records. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
+SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. In Step 4, authentication imports the existing models, and startup awaits `User.init()` so the unique email index must be ready before accepting registration. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if User initialization fails. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
 
 The application always selects `textiletrace` using the driver's `dbName` option, including when the URI omits the database or names a different one. Explicit `authSource` is preserved. Atlas SCRAM authentication defaults to `admin` when no authentication source is specified; this is separate from the application database.
 
@@ -97,9 +101,9 @@ Leave `MONGODB_DNS_SERVERS` unset or empty to retain system DNS. If an administr
 
 Users can belong to several organisations with different roles. User and organisation statuses accept `active`, `pending`, and `suspended`; membership statuses accept `active`, `pending`, and `revoked`. All three schemas enable `createdAt`/`updatedAt` timestamps and export inferred TypeScript record types. Text fields have length limits and whitespace trimming. ObjectId paths validate identifier format; references do not themselves prove that the target document exists. Future write services must check referenced records and use `runValidators: true` for query updates.
 
-The User schema accepts encoded bcrypt hashes (cost 10–31) or Argon2id hashes; it does not generate or verify hashes. Ordinary Mongoose queries, including lean queries and populated User references, exclude `passwordHash` through `select: false`. Explicit internal selection with `.select('+passwordHash')` is possible for future credential verification. `toJSON()` and `toObject()` also remove the hash from documents, including explicitly selected hashes. Explicitly selected lean results and aggregation/raw collection access bypass document serialization; future response code must never return those sensitive fields directly. No plaintext password field, hashing, login, registration, administrator API, or permissions are implemented here.
+The User schema accepts encoded bcrypt hashes (cost 10–31) or Argon2id hashes. Step 4 generates and verifies bcrypt hashes with cost 12. Existing synthetic or externally provisioned Argon2id records cannot authenticate through this bcrypt implementation; supporting those credentials requires an explicit migration or verifier. Ordinary Mongoose queries, including lean queries and populated User references, exclude `passwordHash` through `select: false`. Internal credential verification explicitly selects it. `toJSON()` and `toObject()` remove both the hash and the Step 4 `tokenVersion` session counter, including after explicit selection. Explicitly selected lean results and aggregation/raw collection access bypass document serialization; response code must never return those sensitive fields directly. Authentication responses use a separate explicit allowlist.
 
-Unique constraints are database indexes, not Mongoose validators: indexes must exist before accepting writes, and duplicate key errors use MongoDB code `11000`. These models are not imported into server startup in Step 3, so the existing connection and health endpoint do not create model collections or indexes. No model data or indexes are applied to Atlas by this implementation or its default tests.
+Unique constraints are database indexes, not Mongoose validators: indexes must exist before accepting writes, and duplicate key errors use MongoDB code `11000`. Step 4 now imports these models and awaits User initialization at startup. No model data or indexes are applied to Atlas while implementing this change or running default tests.
 
 ### Optional local model integration test
 
@@ -111,7 +115,46 @@ npm test
 Remove-Item Env:TEXTILE_TRACE_TEST_MONGODB_URI
 ```
 
-This opt-in test accepts only loopback MongoDB URIs without credentials, options, or a database name. It creates a randomly named `textile_trace_test_*` database containing synthetic records, explicitly builds indexes, and drops only that database afterward. It never uses `MONGODB_URI` or Atlas. Without the dedicated variable, the integration test is reported as skipped.
+These opt-in tests accept only loopback MongoDB URIs without credentials, options, or a database name. The model test creates a randomly named `textile_trace_test_*` database; the authentication test creates a separate `textile_trace_auth_test_*` database. Both use synthetic records, explicitly build indexes, and drop only their own database afterward. They never use `MONGODB_URI` or Atlas. Without the dedicated variable, both integration tests are reported as skipped. The authentication test verifies real registration, duplicate-email handling, pending-account rejection, test-only activation, login, membership and organisation changes, legacy session counter initialization, logout revocation, fresh login, and secret projections through HTTP.
+
+## Step 4: secure authentication
+
+All authentication routes are under `/api/v1/auth`. Requests and responses use JSON. Authentication responses, including parser errors, carry `Cache-Control: no-store`. Send access tokens only in `Authorization: Bearer <accessToken>` headers. Cookies, query parameters, URL roles, and frontend dropdown choices do not authenticate a user.
+
+| Method and path | Request | Result |
+| --- | --- | --- |
+| `POST /api/v1/auth/register` | Exactly `fullName`, `email`, `password` strings | 201 with `{ user }`; no token and no memberships |
+| `POST /api/v1/auth/login` | Exactly `email`, `password` strings | 200 with `{ accessToken, tokenType: "Bearer", expiresIn: 900, user }` for an active user |
+| `GET /api/v1/auth/me` | Bearer token | 200 with `{ user }`, including current platform role and active memberships |
+| `POST /api/v1/auth/logout` | Bearer token | 200 with `{ message: "Logged out of all sessions." }` after a successful database version increment |
+
+Example registration body (synthetic data only):
+
+```json
+{
+  "fullName": "Example Person",
+  "email": "person@example.invalid",
+  "password": "Example long passphrase 42!"
+}
+```
+
+Registration trims and normalizes name whitespace, trims/lowercases email, validates field types and lengths, and rejects extra fields. Passwords require at least 12 Unicode characters and at most 72 UTF-8 bytes, with no null characters. Passwords are never trimmed or normalized; bcrypt inputs over 72 bytes are rejected rather than truncated. Unique salts and bcrypt cost 12 protect stored passwords. Duplicate emails, including races resolved by MongoDB's unique index, return a fixed 409 error without raw driver details. Validation errors return 400.
+
+New users retain the existing safe defaults: `platformRole: "user"`, `status: "pending"`, `emailVerified: false`, and `tokenVersion: 0`. They cannot log in until activated by a trusted provisioning process. No organisation or membership is created. All extra fields are rejected, including `platformRole`, `role`, `organisationRole`, `membership`, `isAdmin`, `accountStatus`, `status`, `emailVerified`, and `passwordHash`.
+
+Login returns the same 401 `Invalid email or password.` response for an unknown email, wrong password, or a non-active account. An unknown email still triggers bcrypt comparison against a hash of a discarded random value. Malformed inputs return 400 independently of account existence. Login never changes roles. Ten login attempts per socket IP per 15 minutes are allowed; registration has a separate five-attempt limit. All attempts count, including validation failures and successful logins. Excess requests return 429 with `Retry-After` and standard rate-limit headers. The existing Express proxy trust remains off, so caller-supplied forwarded IP headers do not bypass limits.
+
+Tokens use HS256, a 15-minute expiry, issuer `textile-trace-backend`, audience `textile-trace-api`, a unique token ID, the user's database ID as `sub`, and the server session version. They contain no roles, memberships, email, passwords, or hashes. Verification requires the expected signature, algorithm, issuer, audience, expiry, issue time, lifetime, subject format, and a nonnegative integer version. Authentication then loads the current User from MongoDB and rejects deleted/non-active users or mismatched versions with 401. A valid signature alone never grants access. Roles present in incoming token claims, URL parameters, headers, or bodies are not authoritative.
+
+Safe profiles contain `id`, `fullName`, `email`, `status`, `emailVerified`, `platformRole`, `createdAt`, `updatedAt`, and `memberships`. Each returned membership has `id`, `organisationId`, `organisationName`, `organisationType`, `role`, and `status`. Login and `/me` query memberships from MongoDB each time, returning only this user's active memberships in existing active organisations. Pending/revoked memberships and missing/pending/suspended organisations are excluded. Organisation contact/address fields, hashes, and session versions are never serialized into these profiles.
+
+Logout atomically increments the authenticated user's `tokenVersion` in MongoDB. **This invalidates all previously issued sessions for that user**, including tokens from other devices, on subsequent authenticated requests. A fresh login uses the new version. Logout returns success only after a confirmed database modification; a failed/racing update does not claim revocation. Legacy User documents with no stored counter hydrate with zero, and logout initializes their stored counter to one. Already executing requests are not cancelled. There are no refresh tokens in Step 4; log in again after expiry.
+
+The demo frontend Manufacturer/Supplier/Reviewer/Retailer/Administrator dropdown confers no authority. Public registration and login cannot provision `platform_admin`, activate an account, or assign memberships. Administrative grants and activation must use a separately trusted, access-controlled, audited provisioning process; no public administrator registration, administrative endpoint, provisioning script, or real admin account is introduced here. Organisation permissions must be derived from database Membership records when Step 5 implements authorization. Step 4 returns roles but does not implement complete role-based authorization or frontend role switching.
+
+Before production deployment or Step 5, supply a private JWT key, establish the trusted account activation/admin provisioning process, and define organisation authorization policy. Serve authentication over HTTPS. The current rate limiter uses per-process memory: counters reset on restart and are independent across instances. Use a shared store for multiple instances, and configure proxy trust for your known deployment topology before relying on client IPs behind a reverse proxy. No TLS/certificate validation is weakened by this implementation. Unexpected errors log only a fixed diagnostic, so raw persistence/validation errors cannot leak secrets; integrate structured, redacted operational diagnostics separately if needed.
+
+Library references: [bcryptjs password limits](https://www.npmjs.com/package/bcryptjs), [jsonwebtoken signing and verification](https://github.com/auth0/node-jsonwebtoken), and [express-rate-limit configuration](https://github.com/express-rate-limit/express-rate-limit/blob/main/docs/reference/configuration.mdx).
 
 ## Run the server
 
@@ -167,22 +210,31 @@ Centralized middleware returns the same JSON error envelope for malformed JSON (
 ```text
 src/
   config/env.ts                 Environment loading and validation
+  config/auth.ts                Required signing key and fixed token settings
   config/db.ts                  Reusable MongoDB connection and safe errors
   config/mongoConfig.ts         URI validation, database/TLS options, optional DNS
   config/mongoErrors.ts         Safe nested driver error classification
   controllers/healthController.ts
+  controllers/authController.ts Registration, login, current user, logout
+  middleware/authenticate.ts    Token and database session checks; safe cache headers
   middleware/errorHandler.ts
   middleware/notFound.ts
   models/User.ts                User identity and separate platform role
   models/Organisation.ts        Organisation details and type
   models/Membership.ts          Per-organisation user roles and unique membership pair
   routes/healthRoutes.ts
-  services/                     Placeholder for later steps
-  validators/                   Placeholder for later steps
+  routes/authRoutes.ts          Authentication endpoints and rate limits
+  services/authService.ts       Hashing, safe profiles, MongoDB session invalidation
+  services/authError.ts         Fixed authentication error responses
+  services/tokenService.ts      JWT signing and strict verification
+  validators/authValidator.ts   Strict public input allowlists and validation
   app.ts                        Express app without opening a port
   server.ts                     HTTP listener and shutdown handling
   scripts/diagnoseMongo.ts       Read-only DNS/TCP/TLS and database ping checks
 tests/health.test.mjs            HTTP integration checks
+tests/auth.test.mjs              Authentication, privilege injection, JWT/session checks
+tests/auth.integration.test.mjs  Optional HTTP checks against an isolated local MongoDB
+tests/helpers/authHarness.mjs    Isolated HTTP harness with mocked driver boundaries
 tests/db.test.mjs                Database configuration and startup checks
 tests/mongo-diagnostics.test.mjs Diagnostics, redaction, DNS overrides, and TLS checks
 tests/models.test.mjs            Offline schema validation, projections, and serialization
@@ -201,6 +253,8 @@ npm test
 
 `npm test` builds the backend and tests health responses, both frontend origins and their preflight requests, rejected origins, unknown routes, malformed JSON, and body size limits using a temporary local HTTP port. Database checks cover missing/blank/unsupported URIs, awaited connections, timeout configuration, safe errors, cleanup, and subprocess startup failures with non-zero exits. A mocked startup check verifies connection-before-listen ordering and cleanup on an occupied port. Model tests cover required fields, enums, email normalization, field limits, malformed ObjectIds, encoded hash validation, password exclusion in actual Mongoose query projections, document serialization, index declarations, and independent organisation/platform roles. Automated tests use synthetic settings and mocked connections; they do not contact Atlas or use local database credentials. The optional local integration test described above verifies database index enforcement when explicitly enabled.
 
+Authentication tests run real HTTP routes, bcrypt, JWT signing/verification, and Mongoose queries with mocked driver boundaries and forbidden database connections. They cover registration validation and salts, duplicate errors, privilege/prototype injection, generic credential failures, inactive accounts, strict token claims and tampering, current memberships, safe serialization and logs, legacy session counters, all-session logout invalidation, failed logout updates, rate limits, missing/weak signing keys, and uncacheable parser errors. Startup checks also verify that the unique user index is ready before listening and that an index failure closes the database. Enable the two local integration tests above to additionally verify actual MongoDB behavior; no default test uses Atlas.
+
 To verify the real connection separately, run `npm run db:diagnose`. Success includes `PASS MongoDB connection and read-only ping: textiletrace.` For the application startup check, run `npm start` after building, confirm `MongoDB connected.` appears before the listening message, then request `/api/v1/health` using the command above. Stop with Ctrl+C. No credentials need to be printed or supplied as command-line arguments.
 
 ## Development phases
@@ -208,6 +262,7 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 1. Initial setup: server, configuration, health endpoint, build scripts, and checks (complete).
 2. MongoDB Atlas connection and configuration (implemented).
 3. User, Organisation, and Membership models, validation, and tests (implemented).
-4. Later approved steps: authentication and organisation permissions; products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
+4. Secure registration, login, current user, and logout (implemented).
+5. Later approved steps: organisation authorization; products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
 
-Step 3 adds data models only. Authentication, registration, hashing, administrator APIs, product APIs, and frontend changes remain outside this step.
+Step 4 adds authentication only. Complete role-based authorization, administrator APIs, product APIs, and frontend changes remain outside this step.

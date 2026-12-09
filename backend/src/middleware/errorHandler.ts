@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler } from 'express';
+import { AuthError } from '../services/authError.js';
 
 const clientMessages: Record<number, string> = {
   400: 'Invalid request or malformed JSON body.',
@@ -18,14 +19,16 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, nex
     status >= 400 && status < 500 ? status : 500;
 
   if (statusCode === 500) {
-    console.error('Unhandled request error:', error);
+    // Driver/validation errors may embed credentials, hashes, or submitted values.
+    console.error('Unhandled request error.');
   }
 
   res.status(statusCode).json({
     error: {
       message: statusCode === 500
         ? 'Internal server error.'
-        : clientMessages[statusCode] ?? 'Request could not be processed.',
+        : error instanceof AuthError ? error.message
+          : clientMessages[statusCode] ?? 'Request could not be processed.',
     },
   });
 };

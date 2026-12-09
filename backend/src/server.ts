@@ -1,6 +1,7 @@
 import app from './app.js';
 import { connectDatabase, DatabaseConnectionError, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
+import { User } from './models/User.js';
 
 async function closeDatabase(): Promise<void> {
   try {
@@ -13,6 +14,8 @@ async function closeDatabase(): Promise<void> {
 
 try {
   await connectDatabase();
+  // Do not accept registration until MongoDB has enforced the unique email index.
+  await User.init();
   console.log('MongoDB connected.');
 
   const server = app.listen(env.port, () => {

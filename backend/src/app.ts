@@ -4,6 +4,8 @@ import { env } from './config/env.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { notFound } from './middleware/notFound.js';
 import healthRoutes from './routes/healthRoutes.js';
+import { createAuthRoutes } from './routes/authRoutes.js';
+import { authResponseHeaders } from './middleware/authenticate.js';
 
 const app = express();
 const allowedOrigins = new Set([env.frontendOrigin]);
@@ -24,9 +26,11 @@ app.use(cors({
     callback(Object.assign(new Error('Origin is not allowed by CORS.'), { status: 403 }));
   },
 }));
+app.use('/api/v1/auth', authResponseHeaders);
 app.use(express.json({ limit: '1mb' }));
 
 app.use('/api/v1/health', healthRoutes);
+app.use('/api/v1/auth', createAuthRoutes());
 app.use(notFound);
 app.use(errorHandler);
 

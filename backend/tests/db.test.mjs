@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { afterEach, mock, test } from 'node:test';
 import { promisify } from 'node:util';
@@ -6,6 +7,7 @@ import mongoose from 'mongoose';
 
 // Never use local Atlas credentials in automated tests.
 process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
 process.env.PORT = '5000';
 process.env.FRONTEND_URL = 'http://127.0.0.1:5173';
 process.env.MONGODB_URI = '';
@@ -129,11 +131,19 @@ test('startup awaits the database and cleans up after a listener failure', async
     import { Server } from 'node:http';
     import { setTimeout } from 'node:timers/promises';
     import mongoose from 'mongoose';
+    import { User } from './dist/models/User.js';
     let connected = false;
+    let indexesReady = false;
+    User.init = async () => {
+      assert.equal(connected, true);
+      await setTimeout(30);
+      indexesReady = true;
+    };
     mongoose.connect = async () => { await setTimeout(30); connected = true; };
     mongoose.disconnect = async () => { console.log('Database cleanup completed.'); };
     Server.prototype.listen = function () {
       assert.equal(connected, true);
+      assert.equal(indexesReady, true);
       console.log('Listener opened after database connection.');
       process.nextTick(() => this.emit('error', Object.assign(new Error('synthetic error'), { code: 'EADDRINUSE' })));
       return this;
@@ -153,12 +163,36 @@ test('startup awaits the database and cleans up after a listener failure', async
   });
 });
 
+test('startup refuses to listen when the unique user index cannot initialize', async () => {
+  const script = `
+    import { Server } from 'node:http';
+    import mongoose from 'mongoose';
+    import { User } from './dist/models/User.js';
+    mongoose.connect = async () => {};
+    mongoose.disconnect = async () => { console.log('Database cleanup completed.'); };
+    User.init = async () => { throw new Error('sensitive index failure'); };
+    Server.prototype.listen = function () { throw new Error('Listener must not open.'); };
+    await import('./dist/server.js');
+  `;
+  await assert.rejects(run(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd, env: { ...process.env, MONGODB_URI: 'mongodb://example.invalid/textile_trace' }, timeout: 10_000,
+  }), error => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Unable to start Textile Trace Backend\./);
+    assert.match(error.stdout, /Database cleanup completed/);
+    assert.doesNotMatch(error.stdout + error.stderr, /sensitive index failure|Listener must not open|listening on port/);
+    return true;
+  });
+});
+
 test('successful startup serves health and disconnects on shutdown', async () => {
   const script = `
     import assert from 'node:assert/strict';
     import { Server } from 'node:http';
     import mongoose from 'mongoose';
+    import { User } from './dist/models/User.js';
     let connected = false;
+    User.init = async () => { assert.equal(connected, true); };
     mongoose.connect = async () => { connected = true; };
     mongoose.disconnect = async () => { console.log('Database cleanup completed.'); };
     const listen = Server.prototype.listen;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 
@@ -8,6 +9,7 @@ let baseUrl;
 before(async () => {
   // Keep these development API checks independent of local .env settings.
   process.env.NODE_ENV = 'test';
+  process.env.JWT_SECRET = randomBytes(32).toString('hex');
   process.env.PORT = '5000';
   process.env.FRONTEND_URL = 'http://127.0.0.1:5173';
   const { default: app } = await import('../dist/app.js');
@@ -33,6 +35,22 @@ test('health responds without authentication or a database', async () => {
     status: 'ok',
     service: 'Textile Trace Backend',
   });
+});
+
+test('the application mounts auth routes and keeps malformed auth responses uncacheable', async () => {
+  const protectedResponse = await fetch(`${baseUrl}/api/v1/auth/me`);
+  assert.equal(protectedResponse.status, 401);
+  assert.equal(protectedResponse.headers.get('cache-control'), 'no-store');
+  for (const endpoint of ['register', 'login']) {
+    const response = await fetch(`${baseUrl}/api/v1/auth/${endpoint}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{invalid',
+    });
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { error: { message: 'Invalid request or malformed JSON body.' } });
+  }
+  const logout = await fetch(`${baseUrl}/api/v1/auth/logout`, { method: 'POST' });
+  assert.equal(logout.status, 401);
 });
 
 for (const origin of ['http://127.0.0.1:5173', 'http://localhost:5173']) {
