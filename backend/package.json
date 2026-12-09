@@ -13,6 +13,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:diagnose": "tsx src/scripts/diagnoseMongo.ts",
+    "admin:provision": "tsx src/scripts/provisionAdmin.ts",
     "test": "npm run build && node --test tests/*.test.mjs"
   },
   "dependencies": {

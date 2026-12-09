@@ -6,6 +6,7 @@ import { notFound } from './middleware/notFound.js';
 import healthRoutes from './routes/healthRoutes.js';
 import { createAuthRoutes } from './routes/authRoutes.js';
 import { authResponseHeaders } from './middleware/authenticate.js';
+import { createAdministrationRoutes } from './routes/administrationRoutes.js';
 
 const app = express();
 const allowedOrigins = new Set([env.frontendOrigin]);
@@ -27,10 +28,13 @@ app.use(cors({
   },
 }));
 app.use('/api/v1/auth', authResponseHeaders);
+app.use('/api/v1/admin', authResponseHeaders);
+app.use('/api/v1/organisations', authResponseHeaders);
 app.use(express.json({ limit: '1mb' }));
 
 app.use('/api/v1/health', healthRoutes);
 app.use('/api/v1/auth', createAuthRoutes());
+app.use('/api/v1', createAdministrationRoutes());
 app.use(notFound);
 app.use(errorHandler);
 

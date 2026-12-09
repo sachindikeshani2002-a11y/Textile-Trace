@@ -1,6 +1,6 @@
 # Textile Trace Backend
 
-Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Organisation authorization and business APIs are reserved for later steps.
+Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Step 5 adds role-based authorization, organisation isolation, and trusted administrator provisioning/account activation. Business APIs remain reserved for later steps.
 
 ## Technology stack
 
@@ -150,11 +150,81 @@ Safe profiles contain `id`, `fullName`, `email`, `status`, `emailVerified`, `pla
 
 Logout atomically increments the authenticated user's `tokenVersion` in MongoDB. **This invalidates all previously issued sessions for that user**, including tokens from other devices, on subsequent authenticated requests. A fresh login uses the new version. Logout returns success only after a confirmed database modification; a failed/racing update does not claim revocation. Legacy User documents with no stored counter hydrate with zero, and logout initializes their stored counter to one. Already executing requests are not cancelled. There are no refresh tokens in Step 4; log in again after expiry.
 
-The demo frontend Manufacturer/Supplier/Reviewer/Retailer/Administrator dropdown confers no authority. Public registration and login cannot provision `platform_admin`, activate an account, or assign memberships. Administrative grants and activation must use a separately trusted, access-controlled, audited provisioning process; no public administrator registration, administrative endpoint, provisioning script, or real admin account is introduced here. Organisation permissions must be derived from database Membership records when Step 5 implements authorization. Step 4 returns roles but does not implement complete role-based authorization or frontend role switching.
+The demo frontend Manufacturer/Supplier/Reviewer/Retailer/Administrator dropdown confers no authority. Public registration and login cannot provision `platform_admin`, activate an account, or assign memberships. Step 5 derives permissions from current User and Membership records; use the trusted provisioning and activation workflow below. No real account is created or activated by implementing or testing this step. Frontend role switching remains outside this backend change.
 
-Before production deployment or Step 5, supply a private JWT key, establish the trusted account activation/admin provisioning process, and define organisation authorization policy. Serve authentication over HTTPS. The current rate limiter uses per-process memory: counters reset on restart and are independent across instances. Use a shared store for multiple instances, and configure proxy trust for your known deployment topology before relying on client IPs behind a reverse proxy. No TLS/certificate validation is weakened by this implementation. Unexpected errors log only a fixed diagnostic, so raw persistence/validation errors cannot leak secrets; integrate structured, redacted operational diagnostics separately if needed.
+Before production deployment, supply a private JWT key and restrict the trusted operator environment. Serve authentication over HTTPS. The current rate limiter uses per-process memory: counters reset on restart and are independent across instances. Use a shared store for multiple instances, and configure proxy trust for your known deployment topology before relying on client IPs behind a reverse proxy. No TLS/certificate validation is weakened by this implementation. Unexpected errors log only a fixed diagnostic, so raw persistence/validation errors cannot leak secrets; integrate structured, redacted operational diagnostics separately if needed.
 
 Library references: [bcryptjs password limits](https://www.npmjs.com/package/bcryptjs), [jsonwebtoken signing and verification](https://github.com/auth0/node-jsonwebtoken), and [express-rate-limit configuration](https://github.com/express-rate-limit/express-rate-limit/blob/main/docs/reference/configuration.mdx).
+
+## Step 5: roles and permissions
+
+Platform authority uses `User.platformRole` (`user` or `platform_admin`). Organisation authority uses the existing `Membership.role` values: `organization_admin` (the schema's exact spelling), `manufacturer`, `supplier`, `certifier`, and `retailer`. A membership grants authority only for its own `organisationId`. A person may hold different roles in several organisations. Organisation type alone grants no permission.
+
+The central, immutable policy in `src/policies/permissions.ts` uses explicit actions:
+
+| Role | Granted action | Scope |
+| --- | --- | --- |
+| `user` | None at platform level | Organisation grants depend on memberships |
+| `platform_admin` | `platform.users.activate`, `platform.organisations.manage` | Explicit platform endpoints only |
+| `organization_admin` | `organisation.memberships.manage` | Own active organisation; restrictions below |
+| `manufacturer` | `manufacturing.manage` | Resources owned by the active membership's organisation |
+| `supplier` | `supply.manage` | Resources owned by the active membership's organisation |
+| `certifier` | `certification.manage` | Certification resources owned by the active membership's organisation |
+| `retailer` | `retail.manage` | Resources owned by the active membership's organisation |
+
+Every unlisted role/action combination is denied, including unknown actions and wildcard strings. Organisation administrators have no implicit manufacturing, supply, certification, retail, or platform permissions. Platform administrators have no implicit organisation permissions. `platform.organisations.manage` reserves an explicit platform administration policy; no organisation administration API is implemented yet. Business actions are reusable policies only; no Product, Supplier, Supply Chain, Evidence, Certificate, Passport, or Dashboard API is introduced.
+
+### Organisation isolation and middleware composition
+
+Mount `requireAuthentication(config)` before `requirePlatformPermission(action)` or `...requireOrganisationPermission(action)`. Authentication verifies the existing JWT signature, issuer, audience, expiry, subject, and session version, and reloads the active user from MongoDB. JWT role/organisation claims, body fields, query values, headers, and frontend role choices grant no authority. Changing a signed token fails verification; extra claims in an otherwise valid signed token are ignored for authorization.
+
+`requireOrganisationMembership()` validates the `:organisationId` route parameter as exactly 24 hex characters, loads the active organisation, and loads an active membership for the authenticated user in that organisation. `requireOrganisationPermission(action)` includes those checks and then evaluates the database membership role. Pending/revoked memberships, missing memberships, and pending/suspended/missing organisations return the same generic 403. Pending/suspended/deleted users and invalidated sessions return 401 through authentication. Missing/malformed target IDs return 400 after authentication. Authenticated users without the requested permission receive 403. Responses expose no underlying roles, tenant existence, or database diagnostics.
+
+The resolved scope is stored in a private request WeakMap. Future handlers must apply `organisationFilter(req)` to **every** private read, update, delete, and list query, together with separately validated resource IDs. For example, `Resource.findOne({ _id: validatedResourceId, ...organisationFilter(req) })`. Construct filters from allowlisted inputs and never let client filters overwrite this scope. A route ID selects a target; it is never proof of access. Loading a resource by ID alone after checking a membership would still permit cross-organisation access and is prohibited. This must be integrated and tested when each future module is built.
+
+Certifiers currently receive no access to resources owned by another organisation. Any future certification work across organisations must add an explicit owner-approved assignment/grant check and resource-level policy; a certifier role alone must never authorize it. No organisation membership bypass exists in the shared middleware. The sole implemented endpoint that deliberately needs no organisation membership is the platform-only account activation endpoint below.
+
+### Narrow administrative endpoints
+
+All endpoints require a Bearer token and return uncacheable responses using the existing error envelope.
+
+| Endpoint | Permission and behavior |
+| --- | --- |
+| `POST /api/v1/admin/users/:userId/activate` | `platform.users.activate`; activate an existing pending ordinary account, increment its session version, preserve its platform role and `emailVerified`; no request fields accepted (empty object permitted) |
+| `PATCH /api/v1/organisations/:organisationId/memberships/:membershipId` | `organisation.memberships.manage`; update an existing ordinary membership's `role` and/or `status` in the authorized organisation |
+
+Activation denies missing, already active, suspended, or platform-admin targets with generic 403; it never unsuspends an account, grants a role, or verifies email. A conditional update prevents overwriting a concurrent suspension or privilege change. Existing sessions are invalidated; the activated person must log in again. Repeating activation returns 403 because the account is no longer pending.
+
+Membership updates accept only model-defined role/status values and reject all extra fields. Organisation administrators cannot change their own membership, grant `organization_admin`, or change any existing organisation administrator (including a pending/revoked one). They cannot change a membership's owner/organisation, alter a User's global status/platform role, or activate a pending User. Conditional writes include the organisation and target's original state to prevent overwriting a concurrent promotion or move. Repeating an unchanged ordinary membership update succeeds. There is no membership creation/invitation API or organisation-admin grant API in this step. Initial organisation activation, membership creation, and organisation-admin assignment remain trusted operator responsibilities pending a dedicated audited workflow.
+
+### Trusted first-administrator setup
+
+The standalone local command **updates an existing account only**. It never creates an account, accepts a password, runs at startup, or exposes public provisioning. The first administrator requires no prior administrator: authority comes from a trusted operator with local process access and the secured database credentials. This same trusted command can provision an additional explicitly selected administrator; it is idempotent, rather than restricted to the first account.
+
+1. The intended person registers through the existing public registration endpoint with their own private password. The account remains `pending` and `user`.
+2. A trusted operator independently verifies the person's identity and their exact account ID. Do not promote an account based solely on an unverified request or submitted email. Keep the operator workstation, database credentials, and process environment restricted.
+3. From `backend/`, with the existing secure MongoDB configuration available, explicitly opt in for this command in PowerShell:
+
+   ```powershell
+   $env:TEXTILE_TRACE_ALLOW_ADMIN_PROVISIONING = 'I_UNDERSTAND_THIS_GRANTS_PLATFORM_ACCESS'
+   try {
+     npm.cmd run admin:provision -- --user-id <verified-existing-user-id>
+   } finally {
+     Remove-Item Env:TEXTILE_TRACE_ALLOW_ADMIN_PROVISIONING -ErrorAction SilentlyContinue
+   }
+   ```
+
+   Replace the account ID placeholder before running. The opt-in must be in the process environment: the command validates it and its strict arguments before loading `.env` or database modules. Do not persist the opt-in in `.env`. The command reuses the existing MongoDB configuration and TLS validation, disables automatic collection/index creation, and disconnects on success or failure. It prints fixed result messages without credentials or identity data and exits non-zero on failure. The compiled alternative after building is `node dist/scripts/provisionAdmin.js --user-id <verified-existing-user-id>` with the same opt-in.
+4. The command accepts only an existing pending/active ordinary user, sets `status=active` and `platformRole=platform_admin`, and increments `tokenVersion` atomically. Suspended/missing users and concurrent state changes are rejected. An already active platform administrator produces a no-op. Email verification and memberships are unchanged. The administrator logs in through the existing login endpoint.
+5. For subsequent ordinary-user activation, that active platform administrator calls `POST /api/v1/admin/users/<pending-user-id>/activate` with their Bearer token. Ordinary users and organisation administrators cannot call this successfully. No HTTP endpoint grants platform administrator status.
+
+This command was **not run against the configured database** while implementing Step 5. No real account or Atlas configuration was modified. No bootstrap credentials are embedded in source or added to the real `.env`.
+
+### Security limits and future integration
+
+Authorization uses a fresh database read on every request; role/status changes and logout take effect on subsequent requests. Already authorized in-flight work is not cancelled. Reads of actor, organisation, and membership are not a multi-document transaction: future high-impact writes requiring atomic revocation must use transactional rechecks or equivalent concurrency controls. Conditional target writes here prevent stale target overwrites. There is no RBAC cache or frontend authority override.
+
+Production audit persistence, operator approval records, account identity/email verification, organisation onboarding, invitation flows, organisation-admin assignment/recovery, suspension APIs, and platform organisation management remain future work. Record trusted provisioning/activation decisions through your operational process until durable auditing is integrated. Do not expose internal provisioning services as HTTP handlers. Business modules must compose authentication, the explicit action policy, resource ownership filters, and any assignment checks; this middleware does not automatically secure routes that omit it. No business/domain API or frontend change is included.
 
 ## Run the server
 
@@ -217,6 +287,7 @@ src/
   controllers/healthController.ts
   controllers/authController.ts Registration, login, current user, logout
   middleware/authenticate.ts    Token and database session checks; safe cache headers
+  middleware/authorize.ts       Platform actions, current memberships, trusted tenant filters
   middleware/errorHandler.ts
   middleware/notFound.ts
   models/User.ts                User identity and separate platform role
@@ -224,17 +295,23 @@ src/
   models/Membership.ts          Per-organisation user roles and unique membership pair
   routes/healthRoutes.ts
   routes/authRoutes.ts          Authentication endpoints and rate limits
+  routes/administrationRoutes.ts Platform activation and restricted membership updates
+  policies/permissions.ts       Explicit deny-by-default platform/organisation action matrix
   services/authService.ts       Hashing, safe profiles, MongoDB session invalidation
   services/authError.ts         Fixed authentication error responses
   services/tokenService.ts      JWT signing and strict verification
+  services/administrationService.ts Conditional account activation and membership updates
+  services/adminProvisioningService.ts Trusted operator promotion; never exposed over HTTP
   validators/authValidator.ts   Strict public input allowlists and validation
   app.ts                        Express app without opening a port
   server.ts                     HTTP listener and shutdown handling
   scripts/diagnoseMongo.ts       Read-only DNS/TCP/TLS and database ping checks
+  scripts/provisionAdmin.ts      Explicit, idempotent local operator command; never startup
 tests/health.test.mjs            HTTP integration checks
 tests/auth.test.mjs              Authentication, privilege injection, JWT/session checks
 tests/auth.integration.test.mjs  Optional HTTP checks against an isolated local MongoDB
 tests/helpers/authHarness.mjs    Isolated HTTP harness with mocked driver boundaries
+tests/rbac.test.mjs              Role matrix, tenant isolation, escalation, activation/provisioning
 tests/db.test.mjs                Database configuration and startup checks
 tests/mongo-diagnostics.test.mjs Diagnostics, redaction, DNS overrides, and TLS checks
 tests/models.test.mjs            Offline schema validation, projections, and serialization
@@ -255,6 +332,8 @@ npm test
 
 Authentication tests run real HTTP routes, bcrypt, JWT signing/verification, and Mongoose queries with mocked driver boundaries and forbidden database connections. They cover registration validation and salts, duplicate errors, privilege/prototype injection, generic credential failures, inactive accounts, strict token claims and tampering, current memberships, safe serialization and logs, legacy session counters, all-session logout invalidation, failed logout updates, rate limits, missing/weak signing keys, and uncacheable parser errors. Startup checks also verify that the unique user index is ready before listening and that an index failure closes the database. Enable the two local integration tests above to additionally verify actual MongoDB behavior; no default test uses Atlas.
 
+RBAC tests use the same isolated driver mocks with database connections forbidden. Real HTTP, JWT verification, Mongoose casting, and middleware exercise every role/action combination, multi-organisation memberships, private resource filtering, pending/revoked memberships, inactive organisations/users, role changes, logout, modified/signed extra JWT claims, strict IDs, self-promotion, target races, restricted membership changes, trusted activation, idempotent provisioning, and the command's process opt-in gate. Test-only resource routes are not part of the application. Provisioning tests update synthetic in-memory records only and never invoke real account provisioning.
+
 To verify the real connection separately, run `npm run db:diagnose`. Success includes `PASS MongoDB connection and read-only ping: textiletrace.` For the application startup check, run `npm start` after building, confirm `MongoDB connected.` appears before the listening message, then request `/api/v1/health` using the command above. Stop with Ctrl+C. No credentials need to be printed or supplied as command-line arguments.
 
 ## Development phases
@@ -263,6 +342,7 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 2. MongoDB Atlas connection and configuration (implemented).
 3. User, Organisation, and Membership models, validation, and tests (implemented).
 4. Secure registration, login, current user, and logout (implemented).
-5. Later approved steps: organisation authorization; products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
+5. Role-based authorization, organisation isolation, restricted membership updates, and trusted provisioning/activation (implemented).
+6. Later approved steps: products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
 
-Step 4 adds authentication only. Complete role-based authorization, administrator APIs, product APIs, and frontend changes remain outside this step.
+Step 5 adds authorization and narrow administrative workflows only. Business modules and frontend changes remain outside this step.

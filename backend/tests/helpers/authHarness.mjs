@@ -11,7 +11,7 @@ import { authResponseHeaders } from '../../dist/middleware/authenticate.js';
 
 // Only the MongoDB driver boundary is replaced. Real routes, validators,
 // Mongoose casting/projections, bcrypt, JWTs, and HTTP requests run normally.
-export async function authHarness(t, config) {
+export async function authHarness(t, config, options = {}) {
   const users = new Map();
   const memberships = new Map();
   const organisations = new Map();
@@ -76,10 +76,21 @@ export async function authHarness(t, config) {
     return { toArray: async () => [...organisations.values()].filter(item => matches(item, filter))
       .map(item => project(item, options.projection)) };
   });
+  for (const [model, records] of [[Organisation, organisations], [Membership, memberships]]) {
+    t.mock.method(model.collection, 'findOne', async (filter, options = {}) =>
+      project([...records.values()].find(item => matches(item, filter)), options.projection));
+  }
+  t.mock.method(Membership.collection, 'updateOne', async (filter, update) => {
+    const membership = [...memberships.values()].find(item => matches(item, filter));
+    if (!membership) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+    Object.assign(membership, update.$set);
+    return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+  });
   const app = express();
-  app.use('/api/v1/auth', authResponseHeaders);
+  app.use(authResponseHeaders);
   app.use(express.json({ limit: '1mb' }));
   app.use('/api/v1/auth', createAuthRoutes(config));
+  options.configureApp?.(app);
   app.use(errorHandler);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -89,7 +100,7 @@ export async function authHarness(t, config) {
       server.closeIdleConnections();
     });
   });
-  const baseUrl = `http://127.0.0.1:${server.address().port}/api/v1/auth`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}${options.basePath ?? '/api/v1/auth'}`;
   async function request(path, { method, body, token, headers = {} } = {}) {
     const response = await fetch(baseUrl + path, {
       method: method ?? (body === undefined ? 'GET' : 'POST'),
