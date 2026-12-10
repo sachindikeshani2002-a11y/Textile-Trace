@@ -37,6 +37,14 @@ test('health responds without authentication or a database', async () => {
   });
 });
 
+test('application mounts product routes and keeps parser failures uncacheable', async () => {
+  const path = `${baseUrl}/api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/products`;
+  assert.equal((await fetch(path)).status, 401);
+  const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{invalid' });
+  assert.equal(response.status, 400);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
 test('the application mounts auth routes and keeps malformed auth responses uncacheable', async () => {
   const protectedResponse = await fetch(`${baseUrl}/api/v1/auth/me`);
   assert.equal(protectedResponse.status, 401);

@@ -1,6 +1,6 @@
 # Textile Trace Backend
 
-Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Step 5 adds role-based authorization, organisation isolation, and trusted administrator provisioning/account activation. Business APIs remain reserved for later steps.
+Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Step 5 adds role-based authorization, organisation isolation, and trusted administrator provisioning/account activation. Step 6 adds private textile product management for manufacturer organisations.
 
 ## Technology stack
 
@@ -59,7 +59,7 @@ See the official [Atlas driver connection instructions](https://www.mongodb.com/
 
 Startup validates that the URI is present and uses `mongodb://` or `mongodb+srv://`, then awaits `mongoose.connect()` before opening the HTTP listener. Server selection uses a 10-second timeout; DNS resolution can take longer. Successful startup prints `MongoDB connected.` followed by the HTTP listening message, without printing the URI or credentials. Initial connection failure prints a safe diagnostic, closes any database connection, and exits non-zero. Check the URI locally, database user credentials, cluster availability, DNS, and existing Atlas IP access when troubleshooting. Raw driver errors are intentionally not logged because they may include sensitive details.
 
-SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. In Step 4, authentication imports the existing models, and startup awaits `User.init()` so the unique email index must be ready before accepting registration. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if User initialization fails. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
+SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. Startup awaits `User.init()` and `Product.init()` so the unique email and manufacturer-organisation/SKU indexes must be ready before accepting writes. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if either initialization fails. Existing duplicates or insufficient index privileges must be resolved through the normal database maintenance process. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
 
 The application always selects `textiletrace` using the driver's `dbName` option, including when the URI omits the database or names a different one. Explicit `authSource` is preserved. Atlas SCRAM authentication defaults to `admin` when no authentication source is specified; this is separate from the application database.
 
@@ -172,7 +172,7 @@ The central, immutable policy in `src/policies/permissions.ts` uses explicit act
 | `certifier` | `certification.manage` | Certification resources owned by the active membership's organisation |
 | `retailer` | `retail.manage` | Resources owned by the active membership's organisation |
 
-Every unlisted role/action combination is denied, including unknown actions and wildcard strings. Organisation administrators have no implicit manufacturing, supply, certification, retail, or platform permissions. Platform administrators have no implicit organisation permissions. `platform.organisations.manage` reserves an explicit platform administration policy; no organisation administration API is implemented yet. Business actions are reusable policies only; no Product, Supplier, Supply Chain, Evidence, Certificate, Passport, or Dashboard API is introduced.
+Every unlisted role/action combination is denied, including unknown actions and wildcard strings. Organisation administrators have no implicit manufacturing, supply, certification, retail, or platform permissions. Platform administrators have no implicit organisation permissions. `platform.organisations.manage` reserves an explicit platform administration policy; no organisation administration API is implemented yet. Step 6 uses `manufacturing.manage` for private product management. The other business actions remain reusable policies for later modules; no Supplier, Supply Chain, Evidence, Certificate, Passport, or Dashboard API is introduced.
 
 ### Organisation isolation and middleware composition
 
@@ -224,7 +224,122 @@ This command was **not run against the configured database** while implementing 
 
 Authorization uses a fresh database read on every request; role/status changes and logout take effect on subsequent requests. Already authorized in-flight work is not cancelled. Reads of actor, organisation, and membership are not a multi-document transaction: future high-impact writes requiring atomic revocation must use transactional rechecks or equivalent concurrency controls. Conditional target writes here prevent stale target overwrites. There is no RBAC cache or frontend authority override.
 
-Production audit persistence, operator approval records, account identity/email verification, organisation onboarding, invitation flows, organisation-admin assignment/recovery, suspension APIs, and platform organisation management remain future work. Record trusted provisioning/activation decisions through your operational process until durable auditing is integrated. Do not expose internal provisioning services as HTTP handlers. Business modules must compose authentication, the explicit action policy, resource ownership filters, and any assignment checks; this middleware does not automatically secure routes that omit it. No business/domain API or frontend change is included.
+Production audit persistence, operator approval records, account identity/email verification, organisation onboarding, invitation flows, organisation-admin assignment/recovery, suspension APIs, and platform organisation management remain future work. Record trusted provisioning/activation decisions through your operational process until durable auditing is integrated. Do not expose internal provisioning services as HTTP handlers. Business modules must compose authentication, the explicit action policy, resource ownership filters, and any assignment checks; this middleware does not automatically secure routes that omit it. Product integration is described below. Frontend changes remain outside this backend work.
+
+## Step 6: textile product management
+
+Products are private records owned by one active **manufacturer** organisation. All four endpoints require a current active User, a current active membership with `manufacturing.manage` (currently only the `manufacturer` membership role), and an active Organisation whose stored `type` is `manufacturer`. The existing permission matrix is unchanged: organisation administrators, suppliers, certifiers, and retailers receive no implicit product access. A platform administrator needs the same manufacturer membership as any other user; no product bypass is provided.
+
+### Product schema and validation
+
+| Field | Rules |
+| --- | --- |
+| `name` | Required trimmed text, 1–160 characters, no control characters |
+| `sku` | Required, trimmed and normalized to uppercase, 1–64 ASCII characters; first character a letter/digit, remaining characters letters/digits, `.`, `_`, or `-` |
+| `description` | Optional trimmed text, maximum 4,000 characters, default empty string; line breaks/tabs permitted, other control characters rejected |
+| `manufacturerOrganisationId` | Immutable Organisation ObjectId derived from the trusted request scope |
+| `category` | Required: `apparel`, `fabric`, `yarn`, `home_textile`, `technical_textile`, `accessory`, or `other` |
+| `materials` | Required array of 1–20 distinct `{ "name": string, "percentage": number }` entries; material names 1–80 characters, case-insensitive duplicate detection; no nested extra fields |
+| `countryOfManufacture` | Required trimmed country name, 2–100 characters; Unicode letters, spaces, periods, apostrophes, parentheses and hyphens; follows the existing Organisation country-name convention |
+| `imageUrls` | Optional array of up to five distinct HTTPS URLs, each at most 2,048 characters; default empty array |
+| `status` | Server initializes `draft`; PATCH follows the lifecycle below |
+| `createdBy`, `updatedBy` | User ObjectIds derived from the authenticated database user; creator is immutable |
+| `createdAt`, `updatedAt` | Server-managed Mongoose timestamps |
+
+Each material percentage must be a finite numeric value greater than zero and at most 100; numeric strings are rejected by the API. Composition must total **100% ±0.1 percentage points**, with an extra `1e-9` floating-point epsilon. For example, three values of `33.3` are accepted. Totals outside this tolerance and duplicate material names are rejected on both creation and replacement. PATCH replaces the whole materials array and validates the full resulting document.
+
+Image URLs must have a syntactically valid domain name and use HTTPS's default port. Userinfo credentials, fragments, whitespace, backslashes, IP literals, `localhost`, `.local`, `.internal`, alternate ports, and non-HTTPS schemes are rejected. The backend stores references only: it never downloads URLs, uploads files, checks image contents, or verifies remote availability. Remote images and country names are not certified facts; content verification and a canonical country registry are future integration work.
+
+SKU uniqueness is enforced by a compound unique index on `{ manufacturerOrganisationId, sku }`. Different manufacturers may use the same SKU. Archived products retain their SKU reservation. Additional indexes prefix the manufacturer owner for status/category/date listing and name sorting. Index readiness is required before server startup completes. No indexes or records were applied to Atlas while implementing or running default tests.
+
+Request bodies use strict allowlists. Creation requires `name`, `sku`, `category`, `materials`, and `countryOfManufacture`; `description` and `imageUrls` are optional. PATCH accepts these content fields and controlled `status` updates, with at least one field required. Creation rejects **all** caller-supplied statuses. Both reject ownership/audit fields, IDs, timestamps, internal versions, roles/permissions, unknown fields, dotted updates, and MongoDB operators. IDs must be exactly 24 hexadecimal characters. Responses use explicit DTOs and never expose `__v`, raw persistence errors, or arbitrary stored fields.
+
+### Product endpoints
+
+All paths start with `/api/v1/organisations/:organisationId/products` and require `Authorization: Bearer <access-token>`.
+
+| Method and suffix | Result |
+| --- | --- |
+| `POST /` | Create a draft; 201 with `{ "product": ... }` and a Location header |
+| `GET /` | List the authorised manufacturer's products; 200 with `{ "products": [...], "pagination": { "page", "limit", "total", "totalPages" } }` |
+| `GET /:productId` | Retrieve an owned product, including an archived product; 200 with `{ "product": ... }` |
+| `PATCH /:productId` | Edit allowed fields or change status; 200 with `{ "product": ... }` |
+
+There is no DELETE endpoint. Validation returns 400; missing/invalid authentication or inactive accounts return 401; denied membership/permission/organisation checks return 403. An unknown product and another manufacturer's product return the same generic 404 after organisation authorization. Duplicate SKUs, invalid lifecycle edits, and concurrent update conflicts return 409. All use the existing `{ "error": { "message": "..." } }` envelope and uncacheable headers.
+
+List query parameters are scalar strings from this allowlist only:
+
+| Parameter | Rules/default |
+| --- | --- |
+| `page` | Positive integer, 1–10,000; default 1 |
+| `limit` | Positive integer, 1–100; default 20 |
+| `search` | Trimmed text, 1–100 characters; case-insensitive literal substring in name or SKU; regex metacharacters are escaped |
+| `sku` | Exact match after the same uppercase normalization as creation |
+| `category` | One of the product categories |
+| `status` | `draft`, `ready_for_review`, `archived`, or `all`; default includes drafts and ready-for-review products only |
+| `sort` | `newest` (default), `oldest`, `name`, or `sku`; stable `_id` tie-breaker |
+
+Repeated parameters, nested/operator parameters, arbitrary filters/sorts, zero/negative/fractional pagination, and excessive bounds are rejected. Empty result sets have `totalPages: 0`; pages beyond the result range return an empty array. Counts and paginated records are separate queries rather than a snapshot transaction, so totals can change during concurrent activity. Literal substring searching stays tenant-scoped but may scan that manufacturer's records; dedicated search/cursor pagination can be added if volumes require it.
+
+### Product lifecycle and concurrency
+
+Allowed state changes are `draft → ready_for_review`, `draft → archived`, `ready_for_review → draft`, and `ready_for_review → archived`. Repeating the current non-archived status is permitted. Archived products are terminal and read-only, including repeated archive requests; they can still be retrieved or explicitly listed.
+
+Content can be edited in draft. A ready-for-review product must return to draft before content edits; PATCH can combine `status: "draft"` with those edits. Submission to review has no certification, approval, publication, public passport, or QR behavior.
+
+Every product lookup and write filters on both the product ID and the trusted `manufacturerOrganisationId`. Listing and counts carry the same tenant filter. Updates validate a complete resulting record, then atomically match the owner, original status, and internal version and increment that version. A racing modification returns 409 instead of silently overwriting the winning update; reload before retrying. The API does not provide a client revision/ETag precondition, so this protects simultaneous server-side updates rather than rejecting all sequential edits based on an old UI snapshot.
+
+The existing authorization limits still apply: in-flight work is not cancelled by a concurrent membership/account/organisation revocation. Transactional actor revocation, durable product audit history, uploads/image scanning, evidence, certification, supply-chain events, public passports, and QR publication remain later work. No frontend or real database records are changed by this implementation.
+
+### Dummy request and response examples
+
+All IDs, names, and domains below are synthetic; the caller must use an organisation they actually belong to in their own environment. The example request needs a manufacturer membership and the existing login token; no credentials are embedded here.
+
+```http
+POST /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/products
+Authorization: Bearer <access-token>
+Content-Type: application/json
+
+{
+  "name": "Organic Cotton T-Shirt",
+  "sku": "shirt-001",
+  "description": "Example garment for development documentation.",
+  "category": "apparel",
+  "materials": [
+    { "name": "Cotton", "percentage": 95 },
+    { "name": "Elastane", "percentage": 5 }
+  ],
+  "countryOfManufacture": "Sri Lanka",
+  "imageUrls": ["https://images.example.invalid/shirt.jpg"]
+}
+```
+
+Example 201 response (Location points to the product URL):
+
+```json
+{
+  "product": {
+    "id": "cccccccccccccccccccccccc",
+    "name": "Organic Cotton T-Shirt",
+    "sku": "SHIRT-001",
+    "description": "Example garment for development documentation.",
+    "manufacturerOrganisationId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "category": "apparel",
+    "materials": [{ "name": "Cotton", "percentage": 95 }, { "name": "Elastane", "percentage": 5 }],
+    "countryOfManufacture": "Sri Lanka",
+    "imageUrls": ["https://images.example.invalid/shirt.jpg"],
+    "status": "draft",
+    "createdBy": "bbbbbbbbbbbbbbbbbbbbbbbb",
+    "updatedBy": "bbbbbbbbbbbbbbbbbbbbbbbb",
+    "createdAt": "2026-12-09T00:00:00.000Z",
+    "updatedAt": "2026-12-09T00:00:00.000Z"
+  }
+}
+```
+
+List using `GET /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/products?page=1&limit=20&search=cotton&category=apparel&sort=newest`. Retrieve using `GET /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/products/cccccccccccccccccccccccc`.
+
+Submit a draft using `PATCH` to that product URL with `{ "status": "ready_for_review" }`. Return it to draft and edit using `{ "status": "draft", "description": "Revised dummy description." }`. Archive using `{ "status": "archived" }`. List archived records using `?status=archived`. Each request requires the same Bearer token and ownership checks.
 
 ## Run the server
 
@@ -286,6 +401,7 @@ src/
   config/mongoErrors.ts         Safe nested driver error classification
   controllers/healthController.ts
   controllers/authController.ts Registration, login, current user, logout
+  controllers/productController.ts Trusted product scope, validation, DTO responses
   middleware/authenticate.ts    Token and database session checks; safe cache headers
   middleware/authorize.ts       Platform actions, current memberships, trusted tenant filters
   middleware/errorHandler.ts
@@ -293,16 +409,21 @@ src/
   models/User.ts                User identity and separate platform role
   models/Organisation.ts        Organisation details and type
   models/Membership.ts          Per-organisation user roles and unique membership pair
+  models/Product.ts             Textile product schema and tenant/SKU unique index
+  models/productRules.ts        Shared composition, category, URL and lifecycle rules
   routes/healthRoutes.ts
   routes/authRoutes.ts          Authentication endpoints and rate limits
   routes/administrationRoutes.ts Platform activation and restricted membership updates
+  routes/productRoutes.ts       Private manufacturer-owned product CRUD (no deletion)
   policies/permissions.ts       Explicit deny-by-default platform/organisation action matrix
   services/authService.ts       Hashing, safe profiles, MongoDB session invalidation
   services/authError.ts         Fixed authentication error responses
   services/tokenService.ts      JWT signing and strict verification
   services/administrationService.ts Conditional account activation and membership updates
   services/adminProvisioningService.ts Trusted operator promotion; never exposed over HTTP
+  services/productService.ts    Tenant-scoped persistence, DTOs, lifecycle and version checks
   validators/authValidator.ts   Strict public input allowlists and validation
+  validators/productValidator.ts Strict product body/query allowlists and normalization
   app.ts                        Express app without opening a port
   server.ts                     HTTP listener and shutdown handling
   scripts/diagnoseMongo.ts       Read-only DNS/TCP/TLS and database ping checks
@@ -312,6 +433,8 @@ tests/auth.test.mjs              Authentication, privilege injection, JWT/sessio
 tests/auth.integration.test.mjs  Optional HTTP checks against an isolated local MongoDB
 tests/helpers/authHarness.mjs    Isolated HTTP harness with mocked driver boundaries
 tests/rbac.test.mjs              Role matrix, tenant isolation, escalation, activation/provisioning
+tests/products.test.mjs          Product validation, lifecycle, concurrency, permissions and tenant isolation
+tests/helpers/productHarness.mjs Isolated product driver mocks with mandatory owner-filter assertions
 tests/db.test.mjs                Database configuration and startup checks
 tests/mongo-diagnostics.test.mjs Diagnostics, redaction, DNS overrides, and TLS checks
 tests/models.test.mjs            Offline schema validation, projections, and serialization
@@ -334,6 +457,8 @@ Authentication tests run real HTTP routes, bcrypt, JWT signing/verification, and
 
 RBAC tests use the same isolated driver mocks with database connections forbidden. Real HTTP, JWT verification, Mongoose casting, and middleware exercise every role/action combination, multi-organisation memberships, private resource filtering, pending/revoked memberships, inactive organisations/users, role changes, logout, modified/signed extra JWT claims, strict IDs, self-promotion, target races, restricted membership changes, trusted activation, idempotent provisioning, and the command's process opt-in gate. Test-only resource routes are not part of the application. Provisioning tests update synthetic in-memory records only and never invoke real account provisioning.
 
+Product tests run real routes, authentication/RBAC, validators, Mongoose queries and casting against in-memory driver mocks, with database connections forbidden. They exercise scoped SKU conflicts, all lifecycle states, terminal archives, full-document composition validation and rounding, literal search, bounded pagination, ownership/audit allowlists, IDOR across organisations (including a member of both), non-manufacturer organisations, denied roles, safe DTO/errors, and simultaneous version-checked writes. The startup tests also verify product index readiness before listening and safe failure on index initialization errors. Default tests do not connect to Atlas or create real products.
+
 To verify the real connection separately, run `npm run db:diagnose`. Success includes `PASS MongoDB connection and read-only ping: textiletrace.` For the application startup check, run `npm start` after building, confirm `MongoDB connected.` appears before the listening message, then request `/api/v1/health` using the command above. Stop with Ctrl+C. No credentials need to be printed or supplied as command-line arguments.
 
 ## Development phases
@@ -343,6 +468,7 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 3. User, Organisation, and Membership models, validation, and tests (implemented).
 4. Secure registration, login, current user, and logout (implemented).
 5. Role-based authorization, organisation isolation, restricted membership updates, and trusted provisioning/activation (implemented).
-6. Later approved steps: products and supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
+6. Private textile product management, scoped SKU uniqueness, controlled lifecycle, search/pagination, and tenant-safe updates (implemented).
+7. Later approved steps: supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
 
-Step 5 adds authorization and narrow administrative workflows only. Business modules and frontend changes remain outside this step.
+Step 6 adds private product management only. Supplier/Evidence/Certification/Supply Chain/DPP/QR modules and frontend changes remain outside this step.

@@ -2,6 +2,7 @@ import app from './app.js';
 import { connectDatabase, DatabaseConnectionError, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
 import { User } from './models/User.js';
+import { Product } from './models/Product.js';
 
 async function closeDatabase(): Promise<void> {
   try {
@@ -16,6 +17,8 @@ try {
   await connectDatabase();
   // Do not accept registration until MongoDB has enforced the unique email index.
   await User.init();
+  // Product writes require the organisation/SKU unique index before the listener opens.
+  await Product.init();
   console.log('MongoDB connected.');
 
   const server = app.listen(env.port, () => {
