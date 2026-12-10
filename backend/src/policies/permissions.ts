@@ -1,7 +1,7 @@
 import type { MembershipRecord } from '../models/Membership.js';
 import type { PLATFORM_ROLES } from '../models/User.js';
 
-export const PLATFORM_PERMISSIONS = ['platform.users.activate', 'platform.organisations.manage'] as const;
+export const PLATFORM_PERMISSIONS = ['platform.users.activate', 'platform.organisations.manage', 'platform.dashboard.read'] as const;
 export const ORGANISATION_PERMISSIONS = [
   'organisation.memberships.manage', 'manufacturing.manage', 'supply.manage',
   'certification.manage', 'retail.manage', 'supplier.profile.update',

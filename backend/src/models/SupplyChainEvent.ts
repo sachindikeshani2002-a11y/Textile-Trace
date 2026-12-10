@@ -34,5 +34,6 @@ export const supplyChainEventSchema = new Schema({
 supplyChainEventSchema.index({ manufacturerOrganisationId: 1, productId: 1, occurredAt: -1, _id: -1 });
 supplyChainEventSchema.index({ recordedByOrganisationId: 1, productId: 1, occurredAt: -1, _id: -1 });
 
+supplyChainEventSchema.index({ manufacturerOrganisationId: 1, recordedAt: -1, _id: -1 });
 export type SupplyChainEventRecord = InferSchemaType<typeof supplyChainEventSchema>;
 export const SupplyChainEvent = model('SupplyChainEvent', supplyChainEventSchema);

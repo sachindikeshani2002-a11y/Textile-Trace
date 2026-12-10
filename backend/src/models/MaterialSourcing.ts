@@ -17,5 +17,6 @@ export const materialSourcingSchema = new Schema({
 }, { timestamps: true, strict: 'throw' });
 materialSourcingSchema.index({ productId: 1, supplierRelationshipId: 1, materialName: 1 }, { unique: true });
 materialSourcingSchema.index({ manufacturerOrganisationId: 1, productId: 1, createdAt: -1, _id: -1 });
+materialSourcingSchema.index({ supplierRelationshipId: 1, manufacturerOrganisationId: 1 });
 export type MaterialSourcingRecord = InferSchemaType<typeof materialSourcingSchema>;
 export const MaterialSourcing = model('MaterialSourcing', materialSourcingSchema);

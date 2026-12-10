@@ -13,6 +13,7 @@ import { createEvidenceRoutes } from './routes/evidenceRoutes.js';
 import { createSupplyChainEventRoutes } from './routes/supplyChainEventRoutes.js';
 import { createPassportManagementRoutes, createPublicPassportRoutes } from './routes/passportRoutes.js';
 import { publicPassportOrigin } from './config/passport.js';
+import { createAdminDashboardRoutes, createTenantDashboardRoutes } from './routes/dashboardRoutes.js';
 
 const app = express();
 const allowedOrigins = new Set([env.frontendOrigin]);
@@ -49,6 +50,8 @@ app.use(productScope + '/supply-chain-events', createSupplyChainEventRoutes());
 app.use(productScope + '/passport', createPassportManagementRoutes());
 app.use(publicPassportPath, createPublicPassportRoutes(passportOrigin));
 app.use('/api/v1/organisations/:organisationId/products', createProductRoutes());
+app.use('/api/v1/dashboard', createAdminDashboardRoutes());
+app.use('/api/v1/organisations/:organisationId/dashboard', createTenantDashboardRoutes());
 app.use('/api/v1/organisations/:organisationId', createSupplierRoutes());
 app.use('/api/v1', createAdministrationRoutes());
 app.use(notFound);

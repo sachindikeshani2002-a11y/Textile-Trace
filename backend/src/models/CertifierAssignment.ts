@@ -9,4 +9,5 @@ const assignmentSchema = new Schema({
   active: { type: Boolean, required: true, default: false },
 }, { timestamps: true, strict: 'throw' });
 assignmentSchema.index({ productId: 1, certifierOrganisationId: 1 }, { unique: true });
+assignmentSchema.index({ certifierOrganisationId: 1, active: 1 });
 export const CertifierAssignment = model('CertifierAssignment', assignmentSchema);

@@ -581,7 +581,8 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 8. Evidence and certification management (implemented).
 9. Private supply chain events (implemented).
 10. Versioned public passports and QR generation (implemented).
-11. Later work includes dashboards and platform-wide audit logging.
+11. Role-based dashboard APIs (implemented).
+12. Later work includes platform-wide audit logging and frontend dashboard integration.
 
 Step 7 does not implement Evidence, Certification, Supply Chain Events, DPP/QR, or Dashboard modules. Frontend changes remain outside this backend work.
 
@@ -757,3 +758,53 @@ Set `PUBLIC_PASSPORT_FRONTEND_URL` to the deployed frontend **origin**, for exam
 ### Verification and database setup
 
 Startup initializes the passport collection and its unique indexes before accepting traffic. Publishing uses a transaction and requires a replica set or transaction-capable cluster. The default tests exercise real HTTP middleware, validation and Mongoose queries with synthetic driver doubles. Index enforcement, transaction isolation and competing writes still need validation against an isolated local replica set before production rollout.
+
+## Step 11 — Role-based dashboard APIs
+
+All dashboards are read-only, require a bearer JWT, and reject query filters and request bodies. Responses use `Cache-Control: no-store`. Tenant routes require current active membership and the matching active organisation type. The route organisation ID selects the scope and cannot grant access. Platform administrators gain tenant dashboard access only through a qualifying membership of their own.
+
+| GET path | Required permission |
+| --- | --- |
+| /api/v1/dashboard/admin | `platform.dashboard.read` (platform administrator only) |
+| /api/v1/organisations/:organisationId/dashboard/manufacturer | `manufacturing.manage` in an active manufacturer organisation |
+| /api/v1/organisations/:organisationId/dashboard/supplier | `supply.manage` in an active supplier organisation |
+| /api/v1/organisations/:organisationId/dashboard/certifier | `certification.manage` in an active certifier organisation |
+| /api/v1/organisations/:organisationId/dashboard/retailer | `retail.manage` in an active retailer organisation |
+
+### Response fields and metrics
+
+Each response has `role`, UTC `generatedAt`, and a `metrics` object. Tenant responses include `organisationId`. Recent activity, where supported, is limited to five entries. A zero represents a database count with no matching records. Multiple queries may reflect slightly different instants during concurrent changes.
+
+| Role | Metrics and additional fields |
+| --- | --- |
+| Administrator | `users`: `total`, `active`, `pendingActivation`. `organisations`: `total`, `byType` and `byStatus` with all supported keys. `products.total`. `passports`: `published` and `withdrawn`. `evidence`: `pendingReview`, `approved`, `rejected`, `revoked`, `withdrawn`. `certifications`: `pendingReview`, `verifiedRecords`, `rejected`, `revoked`. |
+| Manufacturer | `products`: `total`, `draft`, `readyForReview`, `archived`. `supplierRelationships`: `pendingInvitations` and `active`. `materialSourcingRecords`, `evidenceAwaitingReview`, `verifiedCertifications`, and `passports` with `published` and `withdrawn`. `recentActivity` contains only event type, status, occurrence time and recording time. |
+| Supplier | `manufacturerRelationships`: `pendingInvitations`, `active`, `rejected`, and `revoked`. `materialSourcingRecords` and `submittedSupplyChainEvents`. `recentActivity` contains only relationship activity type, current status and last lifecycle timestamp. |
+| Certifier | `pendingReviews` and `completedReviewDecisions` each split into `evidence` and `certifications`. `certifications`: `verified`, `rejected`, `revoked`, and `expired`. |
+| Retailer | `activeRetailerMemberships` counts memberships with the active status and retailer role in the current organisation. `profile` contains organisation name and country. |
+
+Administrator review and passport counts use stored states. Manufacturer evidence counts require a submitted review request. Manufacturer verified certification counts exclude expired claims. Supplier sourcing follows only the supplier's own relationship records and matching manufacturer ownership, including historical participation. Supplier event totals include voided submissions to preserve the history count.
+
+Certifier metrics require an active assignment naming the exact product and its active manufacturer. The evidence queue counts requested reviews, and completed evidence counts include only decisions by the current certifier organisation. Certification counts include only claims naming that issuer. Previously verified claims with an elapsed expiry date count as expired. Completed counts count each decided record once, including revoked records. Dashboard certification counts describe review records. Public passport eligibility is evaluated separately by the public passport endpoint.
+
+Retailer inventory, distribution links, manufacturer-private products, and a retailer passport catalogue are outside this step. Private records, contact details, credentials, review comments, evidence filenames, and activity record identifiers are excluded from all responses.
+
+Example dummy response from `GET /api/v1/organisations/507f1f77bcf86cd799439011/dashboard/supplier`:
+
+```json
+{
+  "role": "supplier",
+  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "organisationId": "507f1f77bcf86cd799439011",
+  "metrics": {
+    "manufacturerRelationships": { "pendingInvitations": 1, "active": 2, "rejected": 0, "revoked": 0 },
+    "materialSourcingRecords": 3,
+    "submittedSupplyChainEvents": 2
+  },
+  "recentActivity": [
+    { "type": "manufacturer_relationship", "status": "active", "occurredAt": "2025-12-14T08:00:00.000Z" }
+  ]
+}
+```
+
+Aggregation scopes are applied in MongoDB before counting or joining records. Support indexes cover assignment lookup, supplier sourcing, and recent manufacturer activity. The default suite uses synthetic collections at the MongoDB driver boundary. Verify aggregation plans and index use against a dedicated local MongoDB database before relying on production performance.
