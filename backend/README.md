@@ -578,7 +578,9 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 5. Role-based authorization, organisation isolation, restricted membership updates, and trusted provisioning/activation (implemented).
 6. Private textile product management, scoped SKU uniqueness, controlled lifecycle, search/pagination, and tenant-safe updates (implemented).
 7. Supplier directory and restricted profiles, supplier-approved relationships, and declared material sourcing (implemented).
-8. Later approved steps: evidence and certification review; supply-chain events; versioned public passports, dashboards, and audit logging. Define those API contracts when each step is approved.
+8. Evidence and certification management (implemented).
+9. Private supply chain events (implemented).
+10. Later work includes versioned public passports, QR, dashboards, and platform-wide audit logging.
 
 Step 7 does not implement Evidence, Certification, Supply Chain Events, DPP/QR, or Dashboard modules. Frontend changes remain outside this backend work.
 
@@ -653,3 +655,55 @@ Submit a claim with `POST /certifications`:
 ```
 
 The 201 response wraps the claim as `{"certification":{"id":"507f1f77bcf86cd799439013","status":"pending_review"}}` (selected fields). Each claim requires 1–20 distinct supporting submissions. To record an issuer decision, send a `decision` of `verify`, `reject`, or `revoke` with optional `comments` to `/certifications/:id/review`.
+
+## Step 9 — Private supply chain events
+
+The product timeline records declarations for sourcing, processing, manufacturing, packaging, and logistics. A `SupplyChainEvent` stores the product, manufacturer, recording user and organisation, occurrence and recording times, optional country/location/notes, and optional references to material sourcing, a supplier relationship, or evidence. The server derives ownership and recording identities from the authenticated request and scoped records. An evidence link leaves the existing evidence and certification statuses unchanged.
+
+Every endpoint requires a bearer JWT and active membership of the correct role and organisation type. Use `/api/v1/organisations/:organisationId/products/:productId` as the prefix. Supplier callers use their own organisation ID and the manufacturer's product ID.
+
+| Method | Path | Scope |
+| --- | --- | --- |
+| POST | /supply-chain-events | Owning manufacturer or a supplier recording sourcing or processing through its own active relationship and matching material sourcing |
+| GET | /supply-chain-events | Manufacturer timeline for its own product or only the supplier organisation's own submissions |
+| GET | /supply-chain-events/:id | Same scope as list |
+| POST | /supply-chain-events/:id/void | Recording organisation only. Supplier writes require the original relationship to remain active |
+
+List results include recorded and voided events. Sort order is newest `occurredAt` first, with descending ID as the tie-breaker. Query parameters are `page` (default 1, max 10000), `limit` (default 20, max 100), and optional `type` from the event type allowlist. Archived timelines remain readable. Archive blocks new events, voids, and corrections. Supplier relationship revocation blocks further supplier writes and preserves the supplier organisation's own historical reads. Platform administrators, organisation administrators, certifiers, and retailers have no additional event access through those roles.
+
+Manufacturers may provide a matching relationship and sourcing record, a sourcing record alone (its relationship is inferred), or a relationship alone. The relationship must be active when recording a linked event. Suppliers must provide both IDs. A linked evidence record must belong to the same product and manufacturer and be pending review or approved at recording time. A supplier may link only its own organisation's evidence. The reference is historical and may later point to evidence whose status has changed.
+
+### Record and correct an event
+
+Example body for `POST /supply-chain-events`:
+
+```json
+{
+  "type": "manufacturing",
+  "occurredAt": "2025-03-12T08:00:00Z",
+  "country": "Sri Lanka",
+  "location": "Kandy",
+  "notes": "Fabric assembly completed."
+}
+```
+
+The API returns 201 with an `event` object. Selected fields:
+
+```json
+{
+  "event": {
+    "id": "507f1f77bcf86cd799439011",
+    "type": "manufacturing",
+    "status": "recorded",
+    "occurredAt": "2025-03-12T08:00:00.000Z"
+  }
+}
+```
+
+Occurrence timestamps must be UTC ISO timestamps with seconds and optional three-digit milliseconds, and cannot be in the future. Country uses the product country convention. Location allows 120 characters, notes allow 1000, and a void reason allows 500. The API rejects unknown fields and caller-supplied audit fields.
+
+Event content is immutable. Void an event with `POST /supply-chain-events/:id/void` and `{"reason":"Occurrence time was incorrect"}`. To correct it in the same operation, include a `replacement` object shaped like a create request. Supplier replacements must use the original relationship. A 200 response contains the voided `event` and, when requested, the new `replacement`. Each stores a reference to the other. Voiding preserves the original content and records the reason, actor, and time. A repeated or conflicting void returns 409.
+
+Writes use a MongoDB transaction. Product and supplier relationship version checks serialize writes with archiving and revocation. An event status and version predicate permits one successful void, and a failed replacement rolls back the original void. Transactions require a replica set or a transaction-capable cluster.
+
+Responses use `Cache-Control: no-store` and explicit event fields. Invalid input returns 400, failed authentication returns 401, denied permissions return 403, missing or out-of-scope resources return 404, and lifecycle conflicts return 409. Default tests use synthetic driver doubles for rollback and concurrency checks. The timeline remains private, with public passport publication, QR, retail/customer events, and frontend integration reserved for later steps.

@@ -10,6 +10,7 @@ import { createAdministrationRoutes } from './routes/administrationRoutes.js';
 import { createProductRoutes } from './routes/productRoutes.js';
 import { createSupplierRoutes } from './routes/supplierRoutes.js';
 import { createEvidenceRoutes } from './routes/evidenceRoutes.js';
+import { createSupplyChainEventRoutes } from './routes/supplyChainEventRoutes.js';
 
 const app = express();
 const allowedOrigins = new Set([env.frontendOrigin]);
@@ -40,6 +41,7 @@ app.use('/api/v1/auth', createAuthRoutes());
 const evidenceRoutes = createEvidenceRoutes();
 const productScope = '/api/v1/organisations/:organisationId/products/:productId';
 app.use(productScope, evidenceRoutes);
+app.use(productScope + '/supply-chain-events', createSupplyChainEventRoutes());
 app.use('/api/v1/organisations/:organisationId/products', createProductRoutes());
 app.use('/api/v1/organisations/:organisationId', createSupplierRoutes());
 app.use('/api/v1', createAdministrationRoutes());
