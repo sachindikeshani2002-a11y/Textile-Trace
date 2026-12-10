@@ -13,8 +13,9 @@ import { notFound } from '../../dist/middleware/notFound.js';
 
 // No database connection. Actual middleware, services, Mongoose casting/validation, and HTTP run.
 // This transaction double verifies session propagation/rollback, not MongoDB's storage engine.
-export async function supplierHarness(t, config) {
+export async function supplierHarness(t, config, options = {}) {
   const h = await authHarness(t, config, { basePath: '/api/v1/organisations', configureApp(app) {
+    options.configureApp?.(app);
     app.use('/api/v1/organisations/:organisationId/products', createProductRoutes(config));
     app.use('/api/v1/organisations/:organisationId', createSupplierRoutes(config));
     app.use(notFound);
@@ -25,6 +26,8 @@ export async function supplierHarness(t, config) {
   const matches = (doc, filter) => Object.entries(filter).every(([key, value]) => {
     if (value instanceof RegExp) return value.test(doc[key]);
     if (value && typeof value === 'object' && '$in' in value) return value.$in.some(item => equals(doc[key], item));
+    if (value && typeof value === 'object' && '$exists' in value) return (doc[key] !== undefined) === value.$exists;
+    if (value && typeof value === 'object' && '$ne' in value) return !equals(doc[key], value.$ne);
     return equals(doc[key], value);
   });
   const project = (doc, projection = {}) => {
@@ -42,7 +45,7 @@ export async function supplierHarness(t, config) {
           equals(doc.supplierRelationshipId, other.supplierRelationshipId) && doc.materialName === other.materialName) duplicate();
     }
   }
-  for (const [Model, map] of [[Organisation, h.organisations], [SupplierRelationship, relationships], [MaterialSourcing, sourcing], [Product, products]]) {
+  for (const [Model, map] of [[Organisation, h.organisations], [SupplierRelationship, relationships], [MaterialSourcing, sourcing], [Product, products], ...(options.additionalModels ?? [])]) {
     function capture(operation, filter, options = {}) {
       if (Model === Product || Model === MaterialSourcing) assert.ok(filter.manufacturerOrganisationId, 'Product/sourcing operations must include owner.');
       if (Model === SupplierRelationship) assert.ok(filter.manufacturerOrganisationId || filter.supplierOrganisationId, 'Relationships must be participant-scoped.');
@@ -96,7 +99,7 @@ export async function supplierHarness(t, config) {
     let release;
     tail = new Promise(resolve => { release = resolve; });
     await previous;
-    const maps = [relationships, sourcing, products];
+    const maps = [relationships, sourcing, products, ...(options.additionalModels ?? []).map(([, records]) => records)];
     const snapshots = maps.map(map => [...map.entries()].map(([key, value]) => [key, clone(value)]));
     try { return await callback(session); } catch (error) {
       maps.forEach((map, index) => { map.clear(); snapshots[index].forEach(([key, value]) => map.set(key, value)); });

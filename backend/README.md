@@ -581,3 +581,75 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 8. Later approved steps: evidence and certification review; supply-chain events; versioned public passports, dashboards, and audit logging. Define those API contracts when each step is approved.
 
 Step 7 does not implement Evidence, Certification, Supply Chain Events, DPP/QR, or Dashboard modules. Frontend changes remain outside this backend work.
+
+## Step 8 — Evidence and certification
+
+All routes require a bearer JWT and active membership in the organisation named in the URL. The prefix is `/api/v1/organisations/:organisationId/products/:productId`. For supplier and certifier calls, use the caller's organisation ID and the manufacturer's product ID.
+
+| Method | Path after prefix | Access |
+| --- | --- | --- |
+| POST | /evidence | Product owner manufacturer or actively linked supplier |
+| GET | /evidence | Owner manufacturer, submitting supplier, assigned certifier |
+| GET | /evidence/:id | Same scope as list |
+| PATCH | /evidence/:id | Submitting organisation |
+| POST | /evidence/:id/request-review | Submitting organisation |
+| POST | /evidence/:id/withdraw | Submitting organisation |
+| POST | /evidence/:id/review | Assigned certifier |
+| POST | /certifications | Product owner manufacturer |
+| GET | /certifications | Owner manufacturer or assigned issuer |
+| GET | /certifications/:id | Same scope as list |
+| POST | /certifications/:id/review | Assigned issuer |
+
+The existing manufacturer, supplier and certifier membership permissions apply, and the organisation type must match the role. Platform administrator status confers no tenant access. Suppliers see evidence submitted by their organisation. A new supplier submission requires both an active relationship and a matching material sourcing record for the product. Manufacturers can submit directly or link their own active relationship or sourcing record. Pagination accepts `page` and `limit` and defaults to 1 and 20, with a maximum limit of 100. Creates return 201. Invalid inputs return 400, missing/invalid authentication returns 401, and disallowed roles or self-review return 403. Missing and out-of-scope records return 404. Lifecycle conflicts return 409. Responses are private and use `Cache-Control: no-store`.
+
+### Models and lifecycle
+
+- **Evidence** stores product and immutable manufacturer, submitter and optional sourcing identities, declared document metadata, and review, withdrawal and revocation audit fields. `pending_review` starts editable by the submitting organisation and invisible to certifiers. A request for review freezes edits and makes the submission visible to assigned certifiers. The submitting organisation may withdraw while pending. `withdrawn` and `rejected` are terminal. `approved` records a review of the submission. The approving certifier organisation can revoke it while assigned. `revoked` is terminal and retains the original review. The submitting user cannot review their own submission, including through a second membership.
+- **Certification** stores the product, manufacturer, claimed issuer, claimant, standard, identifier, supporting evidence and validity dates. It starts `pending_review`. Only the named issuer with an active assignment can reject or verify it. Verification requires approved supporting evidence from the same product and manufacturer, an unexpired claim, and a reviewer who neither created the claim nor submitted its supporting evidence. `verified` is an issuer's independent recorded decision. `expired` is derived from a previously verified claim at midnight UTC on its expiry date. The assigned issuer can revoke a verified or expired claim while preserving the verification audit. `rejected` and `revoked` are terminal. Evidence approval contributes support but grants no certification. Later evidence revocation preserves historical issuer decisions and requires a separate issuer action to revoke a certification.
+- **CertifierAssignment** is a product-specific grant scoped to a manufacturer and a certifier organisation. Trusted backend operators must provision it out of band after validating the exact product owner and the intended certifier. The model requires `productId`, `manufacturerOrganisationId`, `certifierOrganisationId`, and an explicit `active: true`. Keep the unique product/certifier index in place and deactivate the same record with `active: false` to remove access. This step includes no provisioning API or production grant. Without a grant, certifiers cannot read or decide on covered submissions and claims. A manufacturer naming an issuer in a claim grants no access.
+- Review mutations check expected status and revision. Transactions serialize decisions with assignment deactivation and certification verification with evidence revocation. Submission that links a relationship also uses a transaction. These operations need a MongoDB replica set or a transaction-capable cluster.
+
+### Document handling
+
+This release stores metadata only. Supported declarations use an ASCII PDF basename of at most 120 characters, media type `application/pdf`, and a declared size from 1 byte through 10 MiB. The API accepts no binary content, paths, URLs, or storage keys. It offers no download endpoint. All recorded document attributes are submitter declarations. Reviewers must establish authenticity independently outside this API. A future private storage integration should issue short-lived authenticated upload/download grants after checking tenant scope, validate actual content and size, scan uploads, and store only a server-generated opaque reference and validated metadata.
+
+### Dummy requests and responses
+
+Submit evidence with `POST /evidence`:
+
+```json
+{
+  "title": "Example cotton declaration",
+  "type": "material_declaration",
+  "document": { "fileName": "cotton-declaration.pdf", "mediaType": "application/pdf", "sizeBytes": 2048 }
+}
+```
+
+The 201 response has this shape (selected fields):
+
+```json
+{
+  "evidence": {
+    "id": "507f1f77bcf86cd799439011",
+    "status": "pending_review",
+    "document": { "fileName": "cotton-declaration.pdf", "mediaType": "application/pdf", "sizeBytes": 2048, "availability": "metadata_only" }
+  }
+}
+```
+
+Send an empty body or `{}` to `/evidence/:id/request-review` or `/evidence/:id/withdraw`. To record a review, send `{"decision":"approve","comments":"Reviewed the independently obtained declaration."}` to `/evidence/:id/review`. Its decisions are `approve`, `reject` and `revoke`.
+
+Submit a claim with `POST /certifications`:
+
+```json
+{
+  "issuerOrganisationId": "507f1f77bcf86cd799439012",
+  "standard": "Example Textile Standard",
+  "certificateIdentifier": "EXAMPLE-001",
+  "evidenceIds": ["507f1f77bcf86cd799439011"],
+  "issueDate": "2026-01-01",
+  "expiryDate": "2099-01-01"
+}
+```
+
+The 201 response wraps the claim as `{"certification":{"id":"507f1f77bcf86cd799439013","status":"pending_review"}}` (selected fields). Each claim requires 1–20 distinct supporting submissions. To record an issuer decision, send a `decision` of `verify`, `reject`, or `revoke` with optional `comments` to `/certifications/:id/review`.
