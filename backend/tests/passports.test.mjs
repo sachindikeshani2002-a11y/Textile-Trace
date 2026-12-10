@@ -17,6 +17,7 @@ const { publicPassportOrigin } = await import('../dist/config/passport.js');
 const { createPassportManagementRoutes, createPublicPassportRoutes } = await import('../dist/routes/passportRoutes.js');
 const { DigitalProductPassport, digitalProductPassportSchema } = await import('../dist/models/DigitalProductPassport.js');
 const { Certification } = await import('../dist/models/Certification.js');
+const { Product } = await import('../dist/models/Product.js');
 const { Evidence } = await import('../dist/models/Evidence.js');
 const { SupplyChainEvent } = await import('../dist/models/SupplyChainEvent.js');
 const config = readAuthConfig();
@@ -321,4 +322,19 @@ test('configured passport frontend CORS access is limited to public passport rou
   assert.equal((await preflight('/api/v1/auth/me', frontend)).status, 403);
   assert.equal((await preflight('/api/v1/passports-extra/other', frontend)).status, 403);
   assert.equal((await preflight('/api/v1/auth/me', 'https://staff.example.invalid')).status, 204);
+});
+
+test('QR lookup denies a passport withdrawn while its product is being checked', async t => {
+  const { passports, draft, publish, qr } = await setup(t);
+  const { publicId } = safe(await draft(), 201).passport;
+  safe(await publish(), 200);
+  const lookup = Product.collection.findOne;
+  t.mock.method(Product.collection, 'findOne', async (...args) => {
+    const result = await lookup(...args);
+    const row = [...passports.values()][0];
+    row.status = 'withdrawn';
+    row.version++;
+    return result;
+  });
+  safe(await qr(publicId), 404);
 });

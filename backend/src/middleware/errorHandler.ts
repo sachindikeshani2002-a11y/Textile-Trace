@@ -8,9 +8,10 @@ const clientMessages: Record<number, string> = {
   415: 'Unsupported request encoding or content type.',
 };
 
-export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, next) => {
+export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
   if (res.headersSent) {
-    next(error);
+    console.error('Unhandled request error.');
+    res.destroy();
     return;
   }
 

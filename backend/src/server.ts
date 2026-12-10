@@ -6,6 +6,8 @@ import { Product } from './models/Product.js';
 import { SupplierRelationship } from './models/SupplierRelationship.js';
 import { MaterialSourcing } from './models/MaterialSourcing.js';
 import { DigitalProductPassport } from './models/DigitalProductPassport.js';
+import { Membership } from './models/Membership.js';
+import { CertifierAssignment } from './models/CertifierAssignment.js';
 
 async function closeDatabase(): Promise<void> {
   try {
@@ -25,6 +27,9 @@ try {
   await SupplierRelationship.init();
   await MaterialSourcing.init();
   await DigitalProductPassport.init();
+  // Authorization assumes one membership per user/organisation and one grant per product/certifier.
+  await Membership.init();
+  await CertifierAssignment.init();
   console.log('MongoDB connected.');
 
   const server = app.listen(env.port, () => {

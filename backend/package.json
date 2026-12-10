@@ -14,7 +14,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:diagnose": "tsx src/scripts/diagnoseMongo.ts",
     "admin:provision": "tsx src/scripts/provisionAdmin.ts",
-    "test": "npm run build && node --test tests/*.test.mjs"
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:integration": "npm run build && node --test tests/*.integration.test.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

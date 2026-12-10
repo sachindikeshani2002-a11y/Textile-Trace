@@ -14,7 +14,7 @@ import { notFound } from '../../dist/middleware/notFound.js';
 // No database connection. Actual middleware, services, Mongoose casting/validation, and HTTP run.
 // This transaction double verifies session propagation/rollback, not MongoDB's storage engine.
 export async function supplierHarness(t, config, options = {}) {
-  const h = await authHarness(t, config, { basePath: '/api/v1/organisations', configureApp(app) {
+  const h = await authHarness(t, config, { basePath: options.basePath ?? '/api/v1/organisations', application: options.application, configureApp(app) {
     options.configureApp?.(app);
     app.use('/api/v1/organisations/:organisationId/products', createProductRoutes(config));
     app.use('/api/v1/organisations/:organisationId', createSupplierRoutes(config));
@@ -28,6 +28,7 @@ export async function supplierHarness(t, config, options = {}) {
     if (value && typeof value === 'object' && '$in' in value) return value.$in.some(item => equals(doc[key], item));
     if (value && typeof value === 'object' && '$exists' in value) return (doc[key] !== undefined) === value.$exists;
     if (value && typeof value === 'object' && '$ne' in value) return !equals(doc[key], value.$ne);
+    if (value && typeof value === 'object' && '$gt' in value) return doc[key] > value.$gt;
     return equals(doc[key], value);
   });
   const project = (doc, projection = {}) => {

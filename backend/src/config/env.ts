@@ -27,9 +27,10 @@ try {
       url.pathname !== '/' || url.search || url.hash) {
     throw new Error('Invalid origin');
   }
+  if (nodeEnv === 'production' && url.protocol !== 'https:') throw new Error('Invalid production origin');
   frontendOrigin = url.origin;
 } catch {
-  throw new Error('FRONTEND_URL must be an HTTP or HTTPS origin without credentials, a path, query, or fragment.');
+  throw new Error('FRONTEND_URL must be an HTTPS origin in production or an HTTP(S) origin in development and test, without credentials, a path, query, or fragment.');
 }
 
 export const env = Object.freeze({ port, nodeEnv, frontendOrigin });

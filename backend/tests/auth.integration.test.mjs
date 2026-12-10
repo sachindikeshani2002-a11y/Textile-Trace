@@ -1,21 +1,13 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import mongoose from 'mongoose';
+import { integrationSkip, prepareTestCollections, withLocalMongo } from './helpers/localMongo.mjs';
 
-// Dedicated opt-in loopback database only. Never use MONGODB_URI or Atlas.
-const uri = process.env.TEXTILE_TRACE_TEST_MONGODB_URI;
 test('real local MongoDB authentication: uniqueness, memberships, legacy counters, and logout', {
-  skip: !uri && 'Set TEXTILE_TRACE_TEST_MONGODB_URI to a local MongoDB instance to run integration checks.',
-  timeout: 30_000,
-}, async () => {
-  const parsed = new URL(uri);
-  assert.equal(parsed.protocol, 'mongodb:');
-  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname), 'Only loopback MongoDB hosts are allowed.');
-  assert.ok(!parsed.username && !parsed.password && !parsed.search && !parsed.hash, 'Test URI must not contain credentials or options.');
-  assert.ok(parsed.pathname === '' || parsed.pathname === '/', 'Do not supply an existing database name.');
-
+  skip: integrationSkip, timeout: 30_000,
+}, () => withLocalMongo(async () => {
   process.env.NODE_ENV = 'test';
   process.env.PORT = '5000';
   process.env.FRONTEND_URL = 'http://127.0.0.1:5173';
@@ -26,15 +18,9 @@ test('real local MongoDB authentication: uniqueness, memberships, legacy counter
   const { User } = await import('../dist/models/User.js');
   const { Organisation } = await import('../dist/models/Organisation.js');
   const { Membership } = await import('../dist/models/Membership.js');
-  const dbName = `textile_trace_auth_test_${randomUUID().replaceAll('-', '')}`;
   let server;
   try {
-    await mongoose.connect(uri, {
-      dbName, autoIndex: false, serverSelectionTimeoutMS: 3000, connectTimeoutMS: 3000,
-    });
-    await User.createIndexes();
-    await Organisation.createIndexes();
-    await Membership.createIndexes();
+    await prepareTestCollections([User, Organisation, Membership]);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const baseUrl = `http://127.0.0.1:${server.address().port}/api/v1/auth`;
@@ -95,22 +81,11 @@ test('real local MongoDB authentication: uniqueness, memberships, legacy counter
     assert.equal(ordinary.passwordHash, undefined);
     assert.equal(ordinary.tokenVersion, undefined);
   } finally {
-    try {
-      if (server?.listening) {
-        await new Promise((resolve, reject) => {
-          server.close(error => error ? reject(error) : resolve());
-          server.closeIdleConnections();
-        });
-      }
-    } finally {
-      try {
-        if (mongoose.connection.readyState === 1) {
-          assert.equal(mongoose.connection.name, dbName);
-          await mongoose.connection.dropDatabase();
-        }
-      } finally {
-        await mongoose.disconnect();
-      }
+    if (server?.listening) {
+      await new Promise((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve());
+        server.closeIdleConnections();
+      });
     }
   }
-});
+}));

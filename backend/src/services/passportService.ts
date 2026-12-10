@@ -194,12 +194,17 @@ export async function getPublicPassport(publicId: string) {
   if (!passport.snapshot) throw missing();
   const ids = passport.snapshot.certifications.map(item => String(item.certificationId));
   const eligible = await eligibleCertifications(String(passport.productId), String(passport.manufacturerOrganisationId), ids);
-  if (!await DigitalProductPassport.exists({ _id: passport._id, publicId, status: 'published', version: passport.version })) throw missing();
+  await requireCurrentPublication(passport, publicId);
   const now = new Date();
   return { publicId, version: passport.version, publishedAt: passport.publishedAt,
     ...publicSnapshot(passport.snapshot, new Set(eligible.filter(item => item.expiryDate > now).map(item => String(item.certificationId)))) };
 }
 
+async function requireCurrentPublication(passport: HydratedDocument<DigitalProductPassportRecord>, publicId: string) {
+  if (!await DigitalProductPassport.exists({ _id: passport._id, publicId, status: 'published', version: passport.version })) throw missing();
+}
+
 export async function requirePublishedPassport(publicId: string) {
-  await publishedPassport(publicId, 'productId manufacturerOrganisationId');
+  const passport = await publishedPassport(publicId, 'productId manufacturerOrganisationId version');
+  await requireCurrentPublication(passport, publicId);
 }

@@ -60,7 +60,7 @@ function matches(row, filter, variables) {
   });
 }
 
-function runPipeline(input, pipeline, records, variables = {}) {
+export function runPipeline(input, pipeline, records, variables = {}) {
   return pipeline.reduce((rows, stage) => {
     const [operation, options] = Object.entries(stage)[0];
     const evaluateRow = (value, row) => evaluate(value, row, variables);

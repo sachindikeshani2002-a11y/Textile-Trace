@@ -18,7 +18,7 @@ Run all commands from the existing backend directory:
 
 ```sh
 cd backend
-npm install
+npm ci
 ```
 
 On Windows PowerShell, use `npm.cmd` if execution policy blocks `npm.ps1`.
@@ -31,15 +31,17 @@ The server requires `MONGODB_URI` and `JWT_SECRET`. Keep your existing `.env` in
 PORT=5000
 NODE_ENV=development
 FRONTEND_URL=http://127.0.0.1:5173
+PUBLIC_PASSPORT_FRONTEND_URL=https://passport.example.invalid
+MONGODB_DNS_SERVERS=
 JWT_SECRET=<replace-with-64-random-hex-characters>
 MONGODB_URI=mongodb+srv://<database-user>:<url-encoded-password>@<cluster-host>/textiletrace?retryWrites=true&w=majority
 ```
 
-Existing process environment variables take precedence over `.env`. `PORT` must be an integer from 1 to 65535. `NODE_ENV` accepts `development`, `test`, or `production`. `FRONTEND_URL` must be an HTTP(S) origin without credentials, a path, query, or fragment. Invalid settings fail at startup.
+Existing process environment variables take precedence over `.env`. `PORT` must be an integer from 1 to 65535. `NODE_ENV` accepts `development`, `test`, or `production`. `FRONTEND_URL` must be HTTPS in production and may be HTTP(S) in development or test. It must be an origin without credentials, a path, query, or fragment. Invalid settings fail at startup.
 
 `JWT_SECRET` must be 32 cryptographically random bytes encoded as exactly 64 hexadecimal characters. Missing, malformed, and obvious repeated values fail before the server connects or listens, in every environment. Generate a private value locally with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and put it in your secret manager or process environment; never share the output or commit it. There is no default signing secret or authentication bypass. Changing the key invalidates every previously issued token. The standalone MongoDB diagnostic does not require this authentication key.
 
-Development and test environments allow both `http://127.0.0.1:5173` and `http://localhost:5173`, plus the configured `FRONTEND_URL`. Production allows only the configured origin. Requests without an Origin header, such as command-line health checks, are supported. CORS is browser access configuration; it does not replace authentication.
+Development and test environments allow both `http://127.0.0.1:5173` and `http://localhost:5173`, plus the configured `FRONTEND_URL`. Production allows the configured HTTPS application origin. The separate passport frontend origin also has CORS access to the public passport routes. Requests without an Origin header, such as command-line health checks, are supported. CORS is browser access configuration; it does not replace authentication.
 
 Real `.env` files, dependencies, build output, caches, and temporary files are ignored by `backend/.gitignore`. Never share or commit your real URI, credentials, or `.env` contents. Check the ignore rule without displaying file contents:
 
@@ -59,7 +61,7 @@ See the official [Atlas driver connection instructions](https://www.mongodb.com/
 
 Startup validates that the URI is present and uses `mongodb://` or `mongodb+srv://`, then awaits `mongoose.connect()` before opening the HTTP listener. Server selection uses a 10-second timeout; DNS resolution can take longer. Successful startup prints `MongoDB connected.` followed by the HTTP listening message, without printing the URI or credentials. Initial connection failure prints a safe diagnostic, closes any database connection, and exits non-zero. Check the URI locally, database user credentials, cluster availability, DNS, and existing Atlas IP access when troubleshooting. Raw driver errors are intentionally not logged because they may include sensitive details.
 
-SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. Startup awaits initialization of `User`, `Product`, `SupplierRelationship`, and `MaterialSourcing` so unique email, tenant/SKU, open relationship, and material sourcing indexes must be ready before accepting writes. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if any initialization fails. Existing duplicates or insufficient index privileges must be resolved through the normal database maintenance process. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
+SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. Startup awaits index initialization for users, products, supplier relationships, material sourcing, passports, memberships, and certifier assignments before opening the listener. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if any initialization fails. Existing duplicates or insufficient index privileges must be resolved through the normal database maintenance process. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
 
 The application always selects `textiletrace` using the driver's `dbName` option, including when the URI omits the database or names a different one. Explicit `authSource` is preserved. Atlas SCRAM authentication defaults to `admin` when no authentication source is specified; this is separate from the application database.
 
@@ -107,15 +109,7 @@ Unique constraints are database indexes, not Mongoose validators: indexes must e
 
 ### Optional local model integration test
 
-The default model tests use validation and mocked driver boundaries without a database or `.env`. To additionally verify real database uniqueness, projections, population, and timestamps, start a local disposable MongoDB instance yourself and set only this dedicated test variable:
-
-```powershell
-$env:TEXTILE_TRACE_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'
-npm test
-Remove-Item Env:TEXTILE_TRACE_TEST_MONGODB_URI
-```
-
-These opt-in tests accept only loopback MongoDB URIs without credentials, options, or a database name. The model test creates a randomly named `textile_trace_test_*` database; the authentication test creates a separate `textile_trace_auth_test_*` database. Both use synthetic records, explicitly build indexes, and drop only their own database afterward. They never use `MONGODB_URI` or Atlas. Without the dedicated variable, both integration tests are reported as skipped. The authentication test verifies real registration, duplicate-email handling, pending-account rejection, test-only activation, login, membership and organisation changes, legacy session counter initialization, logout revocation, fresh login, and secret projections through HTTP.
+See [isolated MongoDB integration tests](#isolated-mongodb-integration-tests) for setup and the explicit write opt-in.
 
 ## Step 4: secure authentication
 
@@ -582,7 +576,7 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 9. Private supply chain events (implemented).
 10. Versioned public passports and QR generation (implemented).
 11. Role-based dashboard APIs (implemented).
-12. Later work includes platform-wide audit logging and frontend dashboard integration.
+12. Backend audit, end-to-end verification, and deployment documentation (implemented).
 
 Step 7 does not implement Evidence, Certification, Supply Chain Events, DPP/QR, or Dashboard modules. Frontend changes remain outside this backend work.
 
@@ -808,3 +802,65 @@ Example dummy response from `GET /api/v1/organisations/507f1f77bcf86cd799439011/
 ```
 
 Aggregation scopes are applied in MongoDB before counting or joining records. Support indexes cover assignment lookup, supplier sourcing, and recent manufacturer activity. The default suite uses synthetic collections at the MongoDB driver boundary. Verify aggregation plans and index use against a dedicated local MongoDB database before relying on production performance.
+
+## Step 12 — Backend verification and frontend handoff
+
+### Architecture
+
+`src/server.ts` validates startup dependencies, connects to MongoDB with TLS for normal application runs, awaits critical indexes, and opens the Express listener. `src/app.ts` mounts APIs, CORS, JSON parsing, and error handling. `routes/` applies JWT and RBAC middleware before delegating to controllers or services. `validators/` normalizes allowlisted request data. `services/` scopes database queries and applies workflow transitions. `models/` defines MongoDB schemas and indexes. `tests/` covers the mounted HTTP app and driver boundaries, and `tests/helpers/` provides synthetic fixtures and the isolated database guard.
+
+A short-lived bearer JWT carries identity and session version. The server loads current account status, role, and organisation membership from MongoDB. Logout increments the session version and invalidates previously issued tokens on subsequent requests. Product ownership and allowed relationships or assignments are checked by each resource service. Platform administrators have an explicit platform grant and require a qualifying membership for private tenant operations. JSON bodies are capped at 1 MiB. Auth and public passport rate limits use per-process socket IP counters. Production requires an HTTPS application frontend origin.
+
+### Implemented endpoint map
+
+All paths are under `/api/v1`. In the table, `O` stands for `/organisations/:organisationId`, and `P` stands for `O/products/:productId`. See Steps 4–11 above for payloads, role requirements, and workflow transitions.
+
+| Area | Methods and paths |
+| --- | --- |
+| Health | GET `/health` |
+| Account | POST `/auth/register`, `/auth/login`, `/auth/logout`; GET `/auth/me` |
+| Administration | POST `/admin/users/:userId/activate`; PATCH `O/memberships/:membershipId` |
+| Products | GET and POST `O/products`; GET and PATCH `P` |
+| Supplier directory and profile | GET `O/suppliers`, `O/suppliers/:supplierId`; PATCH `O/supplier-profile` |
+| Supplier relationships | GET and POST `O/supplier-relationships`; POST `O/supplier-relationships/:relationshipId/revoke`; GET `O/manufacturer-relationships`; POST `O/manufacturer-relationships/:relationshipId/accept`, `/reject`, or `/revoke` |
+| Sourcing | GET and POST `P/material-sourcing` |
+| Evidence | GET and POST `P/evidence`; GET and PATCH `P/evidence/:id`; POST `P/evidence/:id/request-review`, `/withdraw`, or `/review` |
+| Certification | GET and POST `P/certifications`; GET `P/certifications/:id`; POST `P/certifications/:id/review` |
+| Supply chain | GET and POST `P/supply-chain-events`; GET `P/supply-chain-events/:id`; POST `P/supply-chain-events/:id/void` |
+| Passports | GET and POST `P/passport`; POST `P/passport/preview`, `P/passport/publish`, `P/passport/withdraw`; public GET `/passports/:publicId` and `/passports/:publicId/qr` |
+| Dashboards | GET `/dashboard/admin`, `O/dashboard/manufacturer`, `O/dashboard/supplier`, `O/dashboard/certifier`, `O/dashboard/retailer` |
+
+Error bodies use `{"error":{"message":"..."}}`. Malformed requests use 400, invalid authentication uses 401, denied access uses 403, missing or scoped-out resources generally use 404, and write conflicts use 409. Rate limits use 429. A published passport QR request returns 503 when its frontend origin is unset. Unexpected server errors return a generic 500. If a response has already started, the server logs a generic message and closes the response.
+
+### Isolated MongoDB integration tests
+
+From `backend/`, run `npm run typecheck`, `npm run build`, and `npm test` for the standard suite. It includes the end-to-end HTTP workflow with database doubles. The live integration tests skip unless explicitly opted in.
+
+Use an existing MongoDB binary or disposable container and a dedicated, empty data directory. For example, on a machine with `mongod` and `mongosh` already installed, run these commands in two PowerShell windows:
+
+```powershell
+$testData = Join-Path ([IO.Path]::GetTempPath()) ('textile-trace-mongo-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $testData | Out-Null
+mongod --bind_ip 127.0.0.1 --port 27018 --replSet textile-trace-test --dbpath $testData
+```
+
+```powershell
+mongosh 'mongodb://127.0.0.1:27018/?directConnection=true' --eval 'rs.initiate({_id:"textile-trace-test",members:[{_id:0,host:"127.0.0.1:27018"}]})'
+$env:TEXTILE_TRACE_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27018'
+$env:TEXTILE_TRACE_RUN_MONGODB_TESTS = '1'
+npm run test:integration
+Remove-Item Env:TEXTILE_TRACE_RUN_MONGODB_TESTS
+Remove-Item Env:TEXTILE_TRACE_TEST_MONGODB_URI
+```
+
+Wait for the new replica set to elect its primary before running the tests. The URI must target a literal loopback address and an explicit port, without a database name, credentials, or options. The suite uses a direct connection and checks for a writable single-node replica set named `textile-trace-test` before writing. Do not point this at a tunnel, shared deployment, or Atlas. Each test creates a new `textile_trace_test_<random>` namespace and checks that it is empty before creating collections. The suite leaves its synthetic records in the disposable instance and performs no database drops. It never uses `MONGODB_URI` to connect.
+
+The live suite verifies real unique indexes, duplicate-key behavior, auth and logout persistence, concurrent supplier invitations and material sourcing rollback, correction commits and rollback, passport publication concurrency, and dashboard aggregation. Initial manufacturer membership and product-specific certifier assignment are provisioned as synthetic trusted fixtures. Application HTTP routes perform the remaining workflow. Production Atlas settings and data are outside the test scope.
+
+### Deployment readiness
+
+- Use `npm ci`, review `npm audit`, and run both test suites before release.
+- Verify a staging replica set, its indexes, and dashboard query plans using staging data. Configure Atlas TLS, least-privilege database credentials, and approved network access.
+- Supply `NODE_ENV=production`, an HTTPS `FRONTEND_URL`, a private `JWT_SECRET`, and `MONGODB_URI` through deployment configuration. Set `PUBLIC_PASSPORT_FRONTEND_URL` if issuing QR codes. Confirm the frontend serves `/passport/:publicId` and reads the public JSON API.
+- Provision accounts, memberships and certifier assignments through the documented trusted workflows. Configure operational monitoring and verify rate limiting at the edge when using multiple processes or a reverse proxy.
+- Evidence attachments remain metadata-only. Supplier sourcing and timeline records remain private pending disclosure controls. Retail inventory, frontend wiring, and platform-wide audit logging remain separate work. Request-time authorization does not cancel work already in flight.

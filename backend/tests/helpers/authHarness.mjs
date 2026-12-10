@@ -86,12 +86,19 @@ export async function authHarness(t, config, options = {}) {
     Object.assign(membership, update.$set);
     return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
   });
-  const app = express();
-  app.use(authResponseHeaders);
-  app.use(express.json({ limit: '1mb' }));
-  app.use('/api/v1/auth', createAuthRoutes(config));
-  options.configureApp?.(app);
-  app.use(errorHandler);
+  const app = options.application ?? express();
+  if (!options.application) {
+    app.use(authResponseHeaders);
+    app.use(express.json({ limit: '1mb' }));
+    app.use('/api/v1/auth', createAuthRoutes(config));
+    options.configureApp?.(app);
+    app.use(errorHandler);
+  }
+  const request = await startTestHttp(t, app, options.basePath ?? '/api/v1/auth');
+  return { request, users, memberships, organisations, calls };
+}
+
+export async function startTestHttp(t, app, basePath = '/api/v1') {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -100,8 +107,8 @@ export async function authHarness(t, config, options = {}) {
       server.closeIdleConnections();
     });
   });
-  const baseUrl = `http://127.0.0.1:${server.address().port}${options.basePath ?? '/api/v1/auth'}`;
-  async function request(path, { method, body, token, headers = {} } = {}) {
+  const baseUrl = `http://127.0.0.1:${server.address().port}${basePath}`;
+  async function request(path, { method, body, token, headers = {}, raw = false } = {}) {
     const response = await fetch(baseUrl + path, {
       method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -109,7 +116,7 @@ export async function authHarness(t, config, options = {}) {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await response.text();
-    return { status: response.status, headers: response.headers, body: JSON.parse(text), text };
+    return { status: response.status, headers: response.headers, body: raw ? text : JSON.parse(text), text };
   }
-  return { request, users, memberships, organisations, calls };
+  return request;
 }

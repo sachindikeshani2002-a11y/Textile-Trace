@@ -136,15 +136,21 @@ test('startup awaits the database and cleans up after a listener failure', async
     import { SupplierRelationship } from './dist/models/SupplierRelationship.js';
     import { MaterialSourcing } from './dist/models/MaterialSourcing.js';
     import { DigitalProductPassport } from './dist/models/DigitalProductPassport.js';
+    import { Membership } from './dist/models/Membership.js';
+    import { CertifierAssignment } from './dist/models/CertifierAssignment.js';
     let connected = false;
     let indexesReady = false;
     let productIndexesReady = false;
     let relationshipIndexesReady = false;
     let sourcingIndexesReady = false;
     let passportIndexesReady = false;
+    let membershipIndexesReady = false;
+    let assignmentIndexesReady = false;
     SupplierRelationship.init = async () => { assert.equal(connected, true); relationshipIndexesReady = true; };
     MaterialSourcing.init = async () => { assert.equal(connected, true); sourcingIndexesReady = true; };
     DigitalProductPassport.init = async () => { assert.equal(connected, true); passportIndexesReady = true; };
+    Membership.init = async () => { assert.equal(connected, true); membershipIndexesReady = true; };
+    CertifierAssignment.init = async () => { assert.equal(connected, true); assignmentIndexesReady = true; };
     Product.init = async () => { assert.equal(connected, true); productIndexesReady = true; };
     User.init = async () => {
       assert.equal(connected, true);
@@ -160,6 +166,8 @@ test('startup awaits the database and cleans up after a listener failure', async
       assert.equal(relationshipIndexesReady, true);
       assert.equal(sourcingIndexesReady, true);
       assert.equal(passportIndexesReady, true);
+      assert.equal(membershipIndexesReady, true);
+      assert.equal(assignmentIndexesReady, true);
       console.log('Listener opened after database connection.');
       process.nextTick(() => this.emit('error', Object.assign(new Error('synthetic error'), { code: 'EADDRINUSE' })));
       return this;
@@ -179,7 +187,7 @@ test('startup awaits the database and cleans up after a listener failure', async
   });
 });
 
-for (const model of ['User', 'Product', 'SupplierRelationship', 'MaterialSourcing', 'DigitalProductPassport']) {
+for (const model of ['User', 'Product', 'SupplierRelationship', 'MaterialSourcing', 'DigitalProductPassport', 'Membership', 'CertifierAssignment']) {
 test(`startup refuses to listen when the unique ${model} index cannot initialize`, async () => {
   const script = `
     import { Server } from 'node:http';
@@ -189,6 +197,8 @@ test(`startup refuses to listen when the unique ${model} index cannot initialize
     import { SupplierRelationship } from './dist/models/SupplierRelationship.js';
     import { MaterialSourcing } from './dist/models/MaterialSourcing.js';
     import { DigitalProductPassport } from './dist/models/DigitalProductPassport.js';
+    import { Membership } from './dist/models/Membership.js';
+    import { CertifierAssignment } from './dist/models/CertifierAssignment.js';
     mongoose.connect = async () => {};
     mongoose.disconnect = async () => { console.log('Database cleanup completed.'); };
     User.init = async () => {};
@@ -196,6 +206,8 @@ test(`startup refuses to listen when the unique ${model} index cannot initialize
     SupplierRelationship.init = async () => {};
     MaterialSourcing.init = async () => {};
     DigitalProductPassport.init = async () => {};
+    Membership.init = async () => {};
+    CertifierAssignment.init = async () => {};
     ${model}.init = async () => { throw new Error('sensitive index failure'); };
     Server.prototype.listen = function () { throw new Error('Listener must not open.'); };
     await import('./dist/server.js');
@@ -222,12 +234,16 @@ test('successful startup serves health and disconnects on shutdown', async () =>
     import { SupplierRelationship } from './dist/models/SupplierRelationship.js';
     import { MaterialSourcing } from './dist/models/MaterialSourcing.js';
     import { DigitalProductPassport } from './dist/models/DigitalProductPassport.js';
+    import { Membership } from './dist/models/Membership.js';
+    import { CertifierAssignment } from './dist/models/CertifierAssignment.js';
     let connected = false;
     User.init = async () => { assert.equal(connected, true); };
     Product.init = async () => { assert.equal(connected, true); };
     SupplierRelationship.init = async () => { assert.equal(connected, true); };
     MaterialSourcing.init = async () => { assert.equal(connected, true); };
     DigitalProductPassport.init = async () => { assert.equal(connected, true); };
+    Membership.init = async () => { assert.equal(connected, true); };
+    CertifierAssignment.init = async () => { assert.equal(connected, true); };
     mongoose.connect = async () => { connected = true; };
     mongoose.disconnect = async () => { console.log('Database cleanup completed.'); };
     const listen = Server.prototype.listen;
