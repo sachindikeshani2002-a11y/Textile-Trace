@@ -8,6 +8,7 @@ import { createAuthRoutes } from './routes/authRoutes.js';
 import { authResponseHeaders } from './middleware/authenticate.js';
 import { createAdministrationRoutes } from './routes/administrationRoutes.js';
 import { createProductRoutes } from './routes/productRoutes.js';
+import { createSupplierRoutes } from './routes/supplierRoutes.js';
 
 const app = express();
 const allowedOrigins = new Set([env.frontendOrigin]);
@@ -36,6 +37,7 @@ app.use(express.json({ limit: '1mb' }));
 app.use('/api/v1/health', healthRoutes);
 app.use('/api/v1/auth', createAuthRoutes());
 app.use('/api/v1/organisations/:organisationId/products', createProductRoutes());
+app.use('/api/v1/organisations/:organisationId', createSupplierRoutes());
 app.use('/api/v1', createAdministrationRoutes());
 app.use(notFound);
 app.use(errorHandler);

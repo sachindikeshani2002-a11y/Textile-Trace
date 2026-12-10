@@ -73,6 +73,9 @@ export async function listProducts(actor: ProductActor, input: ProductListInput)
 export async function updateProduct(actor: ProductActor, productId: unknown, changes: ProductChanges) {
   const product = await findProduct(actor, productId);
   const originalStatus = product.status;
+  if (product.materialSourcingLocked && changes.materials !== undefined) {
+    throw new AuthError(409, 'Products with material sourcing cannot change composition.');
+  }
   if (originalStatus === 'archived') throw new AuthError(409, 'Archived products cannot be changed.');
   if (changes.status !== undefined && changes.status !== originalStatus &&
       !allowedProductTransition(originalStatus, changes.status)) throw new AuthError(409, 'Product status transition is not allowed.');

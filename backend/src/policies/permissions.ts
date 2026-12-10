@@ -4,7 +4,7 @@ import type { PLATFORM_ROLES } from '../models/User.js';
 export const PLATFORM_PERMISSIONS = ['platform.users.activate', 'platform.organisations.manage'] as const;
 export const ORGANISATION_PERMISSIONS = [
   'organisation.memberships.manage', 'manufacturing.manage', 'supply.manage',
-  'certification.manage', 'retail.manage',
+  'certification.manage', 'retail.manage', 'supplier.profile.update',
 ] as const;
 export type PlatformPermission = typeof PLATFORM_PERMISSIONS[number];
 export type OrganisationPermission = typeof ORGANISATION_PERMISSIONS[number];
@@ -16,7 +16,7 @@ export const PLATFORM_POLICY: Readonly<Record<PlatformRole, readonly PlatformPer
   platform_admin: PLATFORM_PERMISSIONS,
 });
 export const ORGANISATION_POLICY: Readonly<Record<MembershipRecord['role'], readonly OrganisationPermission[]>> = Object.freeze({
-  organization_admin: Object.freeze(['organisation.memberships.manage'] as const),
+  organization_admin: Object.freeze(['organisation.memberships.manage', 'supplier.profile.update'] as const),
   manufacturer: Object.freeze(['manufacturing.manage'] as const),
   supplier: Object.freeze(['supply.manage'] as const),
   certifier: Object.freeze(['certification.manage'] as const),

@@ -23,6 +23,8 @@ export const productSchema = new Schema({
   status: { type: String, required: true, enum: PRODUCT_STATUSES, default: 'draft' },
   createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
   updatedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  // Internal guard: material declarations make composition immutable in this MVP.
+  materialSourcingLocked: { type: Boolean, default: false },
 }, { timestamps: true, strict: 'throw' });
 
 // Archived SKUs remain reserved. Normalized uppercase SKUs are unique per owner.

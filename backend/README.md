@@ -1,6 +1,6 @@
 # Textile Trace Backend
 
-Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Step 5 adds role-based authorization, organisation isolation, and trusted administrator provisioning/account activation. Step 6 adds private textile product management for manufacturer organisations.
+Backend foundation for Textile Trace, a role-based textile Digital Product Passport platform. Steps 1 and 2 provide an HTTP server, a public health check, and a MongoDB Atlas connection through Mongoose. Step 3 adds User, Organisation, and Membership data models. Step 4 adds secure user authentication. Step 5 adds role-based authorization, organisation isolation, and trusted administrator provisioning/account activation. Step 6 adds private textile product management for manufacturer organisations. Step 7 adds a restricted supplier directory, supplier-approved relationships, supplier profile editing, and declared product material sourcing.
 
 ## Technology stack
 
@@ -59,7 +59,7 @@ See the official [Atlas driver connection instructions](https://www.mongodb.com/
 
 Startup validates that the URI is present and uses `mongodb://` or `mongodb+srv://`, then awaits `mongoose.connect()` before opening the HTTP listener. Server selection uses a 10-second timeout; DNS resolution can take longer. Successful startup prints `MongoDB connected.` followed by the HTTP listening message, without printing the URI or credentials. Initial connection failure prints a safe diagnostic, closes any database connection, and exits non-zero. Check the URI locally, database user credentials, cluster availability, DNS, and existing Atlas IP access when troubleshooting. Raw driver errors are intentionally not logged because they may include sensitive details.
 
-SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. Startup awaits `User.init()` and `Product.init()` so the unique email and manufacturer-organisation/SKU indexes must be ready before accepting writes. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if either initialization fails. Existing duplicates or insufficient index privileges must be resolved through the normal database maintenance process. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
+SIGINT/SIGTERM closes the HTTP listener and database connection. A listener startup failure also closes the database connection. Startup awaits initialization of `User`, `Product`, `SupplierRelationship`, and `MaterialSourcing` so unique email, tenant/SKU, open relationship, and material sourcing indexes must be ready before accepting writes. Normal Mongoose model initialization can create collections and indexes when you run the server against your configured database; no server or Atlas connection is run as part of these changes or default tests. Startup fails closed if any initialization fails. Existing duplicates or insufficient index privileges must be resolved through the normal database maintenance process. The [Mongoose connection documentation](https://mongoosejs.com/docs/connections.html) describes connection promises and timeouts.
 
 The application always selects `textiletrace` using the driver's `dbName` option, including when the URI omits the database or names a different one. Explicit `authSource` is preserved. Atlas SCRAM authentication defaults to `admin` when no authentication source is specified; this is separate from the application database.
 
@@ -167,12 +167,13 @@ The central, immutable policy in `src/policies/permissions.ts` uses explicit act
 | `user` | None at platform level | Organisation grants depend on memberships |
 | `platform_admin` | `platform.users.activate`, `platform.organisations.manage` | Explicit platform endpoints only |
 | `organization_admin` | `organisation.memberships.manage` | Own active organisation; restrictions below |
+| `organization_admin` | `supplier.profile.update` | Own active supplier organisation; `name` and `country` only (Step 7) |
 | `manufacturer` | `manufacturing.manage` | Resources owned by the active membership's organisation |
 | `supplier` | `supply.manage` | Resources owned by the active membership's organisation |
 | `certifier` | `certification.manage` | Certification resources owned by the active membership's organisation |
 | `retailer` | `retail.manage` | Resources owned by the active membership's organisation |
 
-Every unlisted role/action combination is denied, including unknown actions and wildcard strings. Organisation administrators have no implicit manufacturing, supply, certification, retail, or platform permissions. Platform administrators have no implicit organisation permissions. `platform.organisations.manage` reserves an explicit platform administration policy; no organisation administration API is implemented yet. Step 6 uses `manufacturing.manage` for private product management. The other business actions remain reusable policies for later modules; no Supplier, Supply Chain, Evidence, Certificate, Passport, or Dashboard API is introduced.
+Every unlisted role/action combination is denied, including unknown actions and wildcard strings. Organisation administrators have no implicit manufacturing, supply, certification, retail, or platform permissions. Platform administrators have no implicit organisation permissions. `platform.organisations.manage` reserves an explicit platform administration policy. Step 6 uses `manufacturing.manage` for private product management. Step 7 reuses `manufacturing.manage` and `supply.manage` for supplier relationships and adds only the explicit `supplier.profile.update` organisation administrator grant. Supply Chain, Evidence, Certificate, Passport, and Dashboard APIs remain future work.
 
 ### Organisation isolation and middleware composition
 
@@ -341,6 +342,105 @@ List using `GET /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/products?page=1&l
 
 Submit a draft using `PATCH` to that product URL with `{ "status": "ready_for_review" }`. Return it to draft and edit using `{ "status": "draft", "description": "Revised dummy description." }`. Archive using `{ "status": "archived" }`. List archived records using `?status=archived`. Each request requires the same Bearer token and ownership checks.
 
+## Step 7: supplier management
+
+Suppliers reuse `Organisation` with `type: "supplier"`; there is no separate Supplier model or public supplier creation endpoint. Initial organisation creation/activation and trusted memberships still use the established operator process. Directory discovery is available to active manufacturer members within an active manufacturer organisation. Every endpoint below requires a Bearer token, a fresh active User and Membership, and an active organisation of the correct stored type. Responses and errors have `Cache-Control: no-store`.
+
+### Endpoints and permissions
+
+Every suffix below starts with **`/api/v1/organisations/:organisationId`**. The organisation ID selects the caller's scope; it grants no authority.
+
+| Method and suffix | Required permission / organisation type | Response |
+| --- | --- | --- |
+| `GET /suppliers` | `manufacturing.manage` / manufacturer | `{ suppliers, pagination }` |
+| `GET /suppliers/:supplierId` | `manufacturing.manage` / manufacturer | `{ supplier }` |
+| `PATCH /supplier-profile` | `supplier.profile.update` / supplier | `{ supplier }`; only `name` and `country` may change |
+| `POST /supplier-relationships` | `manufacturing.manage` / manufacturer | 201 `{ relationship }`; body contains only `supplierOrganisationId` |
+| `GET /supplier-relationships` | `manufacturing.manage` / manufacturer | `{ relationships, pagination }`; own outgoing relationships |
+| `POST /supplier-relationships/:relationshipId/revoke` | `manufacturing.manage` / manufacturer | `{ relationship }` |
+| `GET /manufacturer-relationships` | `supply.manage` / supplier | `{ relationships, pagination }`; own incoming relationships |
+| `POST /manufacturer-relationships/:relationshipId/accept` | `supply.manage` / supplier | `{ relationship }` |
+| `POST /manufacturer-relationships/:relationshipId/reject` | `supply.manage` / supplier | `{ relationship }` |
+| `POST /manufacturer-relationships/:relationshipId/revoke` | `supply.manage` / supplier | `{ relationship }` |
+| `POST /products/:productId/material-sourcing` | `manufacturing.manage` / manufacturer | 201 `{ sourcing }` |
+| `GET /products/:productId/material-sourcing` | `manufacturing.manage` / manufacturer | `{ sourcing, pagination }` |
+
+`manufacturer` members alone hold `manufacturing.manage`; `supplier` members alone hold `supply.manage`. The only new permission is `supplier.profile.update`, explicitly granted only to `organization_admin`. Supplier administrators may update their own directory name/country, but cannot use relationship or product operations without a suitable membership. Platform administrators have no tenant bypass. Suppliers cannot edit manufacturer products or read manufacturer material-sourcing records through these endpoints.
+
+Directory results contain exactly `id`, `name`, `type`, and `country` from active supplier organisations. Contact email, address, users, memberships, internal fields, and timestamps are excluded using both a database projection and a DTO allowlist. These four directory fields are intentionally discoverable across organisations by authorised manufacturer members. Existing private organisation fields are unchanged.
+
+All list endpoints accept `page` (default 1, maximum 10,000) and `limit` (default 20, maximum 100). Directory listing additionally accepts `search` (1-100 characters, escaped literal case-insensitive substring of name) and `country` (exact country-name match). Relationship lists additionally accept `status`: `pending`, `active`, `rejected`, or `revoked`. Sourcing lists accept pagination only. Unknown, repeated, nested/operator, non-string, and out-of-range query parameters return 400. Directory sorting is name/ID ascending; other lists use creation time/ID descending. Counts and pages are separate queries; totals may move during concurrent activity. Literal directory search may scan the eligible supplier directory.
+
+### Relationship lifecycle and concurrency
+
+`SupplierRelationship` stores immutable manufacturer/supplier organisation references, `initiatedBy`, status, optional `decidedBy`/`decidedAt`, optional `revokedBy`/`revokedAt`, and server creation/update timestamps. These user references are private audit IDs; user accounts are never populated or included in the directory.
+
+| Current state | Action | Authorised side | Next state |
+| --- | --- | --- | --- |
+| No open relationship | Invite existing eligible supplier | Manufacturer | `pending` |
+| `pending` | Accept | Supplier | `active` |
+| `pending` | Reject | Supplier | `rejected` |
+| `pending` | Cancel/revoke | Either participant | `revoked` |
+| `active` | Revoke | Either participant | `revoked` |
+
+`rejected` and `revoked` are terminal; repeated decisions/revocations return 409. A fresh invitation may create a new record after a terminal decision. Historical records remain. There is no arbitrary status PATCH or manufacturer acceptance route. Action POSTs accept no body or `{}` only.
+
+The manufacturer and supplier must be distinct, exist, have their respective stored types, and both be `active` when inviting or changing relationship state. Pending/suspended or wrongly typed organisations are ineligible. A compound **partial unique index** on `{ manufacturerOrganisationId, supplierOrganisationId }` for `pending`/`active` prevents duplicate open relationships, including concurrent invitations. Lifecycle updates atomically match the participant organisation, original status, and internal version, then increment the version. A competing action returns 409 instead of overwriting a decision.
+
+### Material sourcing declarations
+
+`MaterialSourcing` links one existing Product and one active, supplier-approved relationship owned by the same manufacturer. Its small MVP schema contains `productId`, internal `manufacturerOrganisationId`, `supplierRelationshipId`, canonical `materialName`, optional `sourceCountry`, optional positive numeric `quantityKg` (maximum 1e12), fixed `status: "declared"`, internal `createdBy`, and server timestamps. Quantity is expressed only in kilograms; there is no free-form unit or conversion. Country uses the existing country-name validation convention. A unique product/relationship/material-name index prevents duplicate declarations. Multiple suppliers can source the same composition material through different approved relationships.
+
+The product must be in `draft`, and material name must match its existing composition (case-insensitive, trimmed and whitespace-normalized input). The stored name comes from the product. Linking never changes material percentages or product business fields. Supplier data remains an unverified declaration: no evidence, certification result, approval flag, or independent verification is stored here.
+
+Linking executes in a MongoDB transaction, incrementing the active relationship version and setting a private Product `materialSourcingLocked` guard with a product version increment before inserting the declaration. This serializes links with revocations and product edits; all changes roll back on failure. **Once sourced, product composition cannot be replaced in this MVP**, including equivalent `materials` PATCHes. Other product edits and existing product status transitions retain their Step 6 rules. There is no unlink/edit/delete sourcing endpoint or automatic unlock; create a new draft product if composition must change. This avoids orphaned material references without introducing material IDs or evidence workflows.
+
+Sourcing reads are restricted to the product's manufacturer and include a separately resolved current `relationshipStatus` (`pending`, `active`, `rejected`, `revoked`, or `unavailable`). Revoking a relationship blocks new declarations and retains existing sourcing history as `declared`; it never implies current supplier approval or verification. The stored relationship status does not replace fresh organisation eligibility checks for new writes.
+
+Validation/ID errors return 400; authentication failures return 401; missing membership, denied role, or invalid caller organisation return 403; missing/ineligible targets and cross-tenant resources return generic 404s. Duplicate records, invalid transitions, unavailable active relationships, non-draft linking, locked composition, and version conflicts return 409. Unexpected errors use the existing safe 500 envelope. Strict body allowlists reject client-selected owners, roles, audit identities, statuses, timestamps, NoSQL operators, and verification/certification fields.
+
+### Dummy requests and integration requirements
+
+These IDs and names are synthetic. Use existing trusted organisations/products and a separate authenticated representative of each side when integrating; these examples do not create organisations or memberships.
+
+```http
+GET /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/suppliers?search=cotton&country=Sri%20Lanka&page=1&limit=20
+Authorization: Bearer <manufacturer-access-token>
+
+POST /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/supplier-relationships
+Authorization: Bearer <manufacturer-access-token>
+Content-Type: application/json
+
+{ "supplierOrganisationId": "bbbbbbbbbbbbbbbbbbbbbbbb" }
+```
+
+```http
+POST /api/v1/organisations/bbbbbbbbbbbbbbbbbbbbbbbb/manufacturer-relationships/cccccccccccccccccccccccc/accept
+Authorization: Bearer <supplier-access-token>
+Content-Type: application/json
+
+{}
+```
+
+After supplier acceptance, link a material already in the manufacturer's draft product:
+
+```http
+POST /api/v1/organisations/aaaaaaaaaaaaaaaaaaaaaaaa/products/dddddddddddddddddddddddd/material-sourcing
+Authorization: Bearer <manufacturer-access-token>
+Content-Type: application/json
+
+{
+  "supplierRelationshipId": "cccccccccccccccccccccccc",
+  "materialName": "Cotton",
+  "sourceCountry": "India",
+  "quantityKg": 25
+}
+```
+
+Deploy on a MongoDB replica set or sharded cluster supporting transactions and partial indexes with `$in` (MongoDB 6.0+); Atlas provides the required deployment types. A standalone MongoDB server cannot perform the material-link transaction. The runtime database user needs the established application collection/index/transaction permissions. Startup awaits both new model indexes and fails closed on initialization failure. Implementation and default tests never connect to Atlas or create its collections, indexes, or records.
+
+Step 7 tests use synthetic in-memory driver boundaries, forbid database connections, exercise real HTTP/authentication/RBAC/validators/Mongoose queries, and simulate transaction rollback and competing operations. They verify concurrency predicates and session propagation; they do not replace replica-set integration testing of MongoDB transactions/partial unique indexes before production deployment. In-flight account/membership/organisation suspension has the existing middleware timing limits; request-time checks do not cancel already running work. No notifications, supplier onboarding, bulk import, frontend integration, or certification processing is included.
+
 ## Run the server
 
 Development with automatic reload:
@@ -402,6 +502,7 @@ src/
   controllers/healthController.ts
   controllers/authController.ts Registration, login, current user, logout
   controllers/productController.ts Trusted product scope, validation, DTO responses
+  controllers/supplierController.ts Supplier scope, validation, relationship and sourcing handlers
   middleware/authenticate.ts    Token and database session checks; safe cache headers
   middleware/authorize.ts       Platform actions, current memberships, trusted tenant filters
   middleware/errorHandler.ts
@@ -410,11 +511,14 @@ src/
   models/Organisation.ts        Organisation details and type
   models/Membership.ts          Per-organisation user roles and unique membership pair
   models/Product.ts             Textile product schema and tenant/SKU unique index
+  models/SupplierRelationship.ts Supplier-approved relationship lifecycle and open-pair index
+  models/MaterialSourcing.ts     Product material declarations and unique links
   models/productRules.ts        Shared composition, category, URL and lifecycle rules
   routes/healthRoutes.ts
   routes/authRoutes.ts          Authentication endpoints and rate limits
   routes/administrationRoutes.ts Platform activation and restricted membership updates
   routes/productRoutes.ts       Private manufacturer-owned product CRUD (no deletion)
+  routes/supplierRoutes.ts      Directory, profile, relationship and sourcing permissions
   policies/permissions.ts       Explicit deny-by-default platform/organisation action matrix
   services/authService.ts       Hashing, safe profiles, MongoDB session invalidation
   services/authError.ts         Fixed authentication error responses
@@ -422,8 +526,10 @@ src/
   services/administrationService.ts Conditional account activation and membership updates
   services/adminProvisioningService.ts Trusted operator promotion; never exposed over HTTP
   services/productService.ts    Tenant-scoped persistence, DTOs, lifecycle and version checks
+  services/supplierService.ts   Safe directory DTOs, relationship CAS, transactional sourcing
   validators/authValidator.ts   Strict public input allowlists and validation
   validators/productValidator.ts Strict product body/query allowlists and normalization
+  validators/supplierValidator.ts Strict supplier/profile/action/sourcing body and query validation
   app.ts                        Express app without opening a port
   server.ts                     HTTP listener and shutdown handling
   scripts/diagnoseMongo.ts       Read-only DNS/TCP/TLS and database ping checks
@@ -435,6 +541,8 @@ tests/helpers/authHarness.mjs    Isolated HTTP harness with mocked driver bounda
 tests/rbac.test.mjs              Role matrix, tenant isolation, escalation, activation/provisioning
 tests/products.test.mjs          Product validation, lifecycle, concurrency, permissions and tenant isolation
 tests/helpers/productHarness.mjs Isolated product driver mocks with mandatory owner-filter assertions
+tests/suppliers.test.mjs         Supplier discovery, lifecycle, permissions, declarations and races
+tests/helpers/supplierHarness.mjs Scoped driver mocks and isolated transaction rollback double
 tests/db.test.mjs                Database configuration and startup checks
 tests/mongo-diagnostics.test.mjs Diagnostics, redaction, DNS overrides, and TLS checks
 tests/models.test.mjs            Offline schema validation, projections, and serialization
@@ -469,6 +577,7 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 4. Secure registration, login, current user, and logout (implemented).
 5. Role-based authorization, organisation isolation, restricted membership updates, and trusted provisioning/activation (implemented).
 6. Private textile product management, scoped SKU uniqueness, controlled lifecycle, search/pagination, and tenant-safe updates (implemented).
-7. Later approved steps: supplier evidence; certification review and traceability; versioned public passports, dashboards, and audit logging. Define those API contracts against the existing frontend structures when each step is approved.
+7. Supplier directory and restricted profiles, supplier-approved relationships, and declared material sourcing (implemented).
+8. Later approved steps: evidence and certification review; supply-chain events; versioned public passports, dashboards, and audit logging. Define those API contracts when each step is approved.
 
-Step 6 adds private product management only. Supplier/Evidence/Certification/Supply Chain/DPP/QR modules and frontend changes remain outside this step.
+Step 7 does not implement Evidence, Certification, Supply Chain Events, DPP/QR, or Dashboard modules. Frontend changes remain outside this backend work.

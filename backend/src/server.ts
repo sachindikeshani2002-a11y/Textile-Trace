@@ -3,6 +3,8 @@ import { connectDatabase, DatabaseConnectionError, disconnectDatabase } from './
 import { env } from './config/env.js';
 import { User } from './models/User.js';
 import { Product } from './models/Product.js';
+import { SupplierRelationship } from './models/SupplierRelationship.js';
+import { MaterialSourcing } from './models/MaterialSourcing.js';
 
 async function closeDatabase(): Promise<void> {
   try {
@@ -19,6 +21,8 @@ try {
   await User.init();
   // Product writes require the organisation/SKU unique index before the listener opens.
   await Product.init();
+  await SupplierRelationship.init();
+  await MaterialSourcing.init();
   console.log('MongoDB connected.');
 
   const server = app.listen(env.port, () => {
