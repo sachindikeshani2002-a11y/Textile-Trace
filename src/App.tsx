@@ -14,6 +14,7 @@ import Layout from './components/Layout';
 import { Empty, ButtonLink } from './components/ui';
 
 import { Overview, Supplier, Admin } from './pages/Dashboards';
+import QRScanner from './pages/QRScanner';
 
 import {
   Products,
@@ -131,6 +132,7 @@ export default function App() {
 
       <Route element={<PublicLayout />}>
         <Route index element={<Landing />} />
+        <Route path="scan" element={<QRScanner />} />
 
         <Route
           path="about"

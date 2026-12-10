@@ -20,7 +20,34 @@ npm test
 npm run smoke
 ```
 
-The production output is `dist/`. Configure your host to serve `index.html` for application routes. QR URLs use the current browser origin, so deploy to an accessible host before scanning from another device.
+The production output is `dist/`. Configure your host to serve `index.html` for application routes. QR labels support this computer, a reachable Wi-Fi address or a configured hosted website origin; see the phone demo instructions below.
+
+## QR scanning and phone demo
+
+Open `/scan` without signing in. Choose **Start camera** for live scanning or **Choose QR image** for a gallery photo or screenshot (PNG, JPEG or WebP, up to 12 MB). The scanner reads the image on the device; it does not upload it. A recognized published product shows **View product passport**. Unrelated links, unreadable images and unavailable passports show recovery messages. Camera controls include stop and front/back selection; camera tracks stop after a result, when the page is hidden, and when leaving the scanner.
+
+For a phone demo on the same Wi-Fi:
+
+```sh
+npm run dev:network
+```
+
+1. On this computer, open `http://127.0.0.1:5173/login` and enter the demo workspace.
+2. Open Digital Passports → QR studio and select a published product. The studio detects a Wi-Fi address when the server listens on the network. Choose **Use Wi-Fi address** if necessary.
+3. Point your phone's normal Camera app at the QR label and tap its link. Both devices must use the same Wi-Fi, with this computer running and reachable through the local firewall. QR photo selection also works from the phone at that address.
+4. On this computer, test an image by downloading a QR PNG and choosing it at `/scan`.
+
+Browser live-camera access requires HTTPS, with a localhost exception for development on this computer. An HTTP Wi-Fi address supports gallery reading and opening a passport from the phone's normal Camera app, but not live camera access inside the phone's browser. For that, deploy behind valid HTTPS. The QR studio accepts your hosted website origin; alternatively configure `VITE_PUBLIC_BASE_URL=https://your-website.example` at build time.
+
+The Vite development and preview servers include a **local demo publication bridge**, not a production business API. The localhost workspace synchronizes published product fields, public lifecycle events and approved public evidence metadata to `/api/public-passports`, persisted in the ignored `.public-passports.local` file. Phones read this shared snapshot without browser localStorage. Private review notes, attachments, supplier email addresses, users, invitations and audit data are excluded. Only same-origin requests from this computer can write. Product publishing, editing and unpublishing update the snapshot while the local workspace is open. A static `dist/` deployment has no such API and retains the original browser-only demo behavior; connect a real authenticated publication backend for production and newly created products across devices. The separate `backend` branch currently provides authentication/RBAC foundations, not product passport APIs.
+
+## Temporary public HTTPS test link
+
+`npm run build` followed by `npm run serve:https-demo` serves the production build on `127.0.0.1:4173`. The server includes same-origin camera permission headers and read-only published passport metadata, using the local published snapshot when available. Only production assets are exposed; source files, hidden files and publication writes are rejected.
+
+Expose this origin through an official Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:4173 --protocol http2`). Open the printed HTTPS URL followed by `/scan` directly in Safari or Chrome on the phone, then allow camera access. Generate labels from the same HTTPS site's `/app/qr`, or set that origin in the local QR studio. Gallery images must contain links for that same website.
+
+This is a temporary testing endpoint, not a permanent hosting deployment. Keep the production test server, tunnel, computer and Internet connection running. The hostname changes when the tunnel is restarted. Public catalog updates still come from the localhost workspace; the HTTPS copy cannot write to the computer's published catalog. A stable deployment requires a hosting account or enabling Sites in the workspace.
 
 ## Demo access
 
@@ -39,11 +66,11 @@ Open `/login`. Use `demo@threadtrace.example` and `threadtrace`, or any valid em
 
 ## Screen and route inventory
 
-All **41** enumerated screen experiences have routes; add/edit is one shared form, and customer sections use one parameterized route. Some advanced details are simplified as listed under limitations.
+All **42** screen experiences have routes, including the public QR scanner; add/edit is one shared form, and customer sections use one parameterized route. Some advanced details are simplified as listed under limitations.
 
 | Area | Routes |
 | --- | --- |
-| Public (4) | `/`, `/about`, `/how-it-works`, `/discover` |
+| Public (5) | `/`, `/about`, `/how-it-works`, `/discover`, `/scan` |
 | Authentication (3) | `/login`, `/register`, `/forgot-password` |
 | Overview (2) | `/app/overview`, `/app/sustainability` |
 | Products (4) | `/app/products`, `/app/products/:id`, `/app/products/new` or `/app/products/:id/edit`, `/app/products/:id/lifecycle` |
@@ -76,14 +103,14 @@ Product creation and editing, search, category/material/status filters, paginati
 - Supplier workspaces show shared demonstration data; multi-tenant isolation is not implemented.
 - File attachments are base64-encoded in localStorage and limited to 2 MB each. Browser quota limits apply. This is unsuitable for real or sensitive documents.
 - Photography and Google Fonts require internet access. Product photos are illustrative Unsplash images, with some reused across sample products.
-- No email is sent. Recovery and invitations are explicitly local demonstrations. No ERP, Shopify, CSV import, camera scanner or real analytics integration is connected. JSON exports work; integration cards explain the remaining backend work.
+- No email is sent. Recovery and invitations are explicitly local demonstrations. No ERP, Shopify, CSV import or real analytics integration is connected. Live camera and gallery QR reading are implemented; scan analytics remain synthetic. JSON exports work; integration cards explain the remaining backend work.
 - The traceability visualization is a connected node diagram, not an accurate geographic map. Trend history and scan events are synthetic and labeled accordingly.
 - Product image upload uses a URL rather than file storage. Product gallery uses one primary photograph per sample product. Several advanced brief details (multi-fibre composition editing, collection filter, full lifecycle actor/date filtering, branded logo upload and real password changes) remain simplified.
-- Physical QR scanning can use a phone camera on an accessible deployment. QR PNG downloads contain the code; print produces the styled label.
-- Clear `threadtrace-demo-v1`, `tt-role`, `tt-auth` and `tt-preferences` from localStorage to reset the demonstration.
+- Phone cameras can open QR passport links at the same-Wi-Fi demo address or an accessible deployment. In-browser camera scanning on a phone needs HTTPS. QR PNG downloads contain the code; print produces the styled label.
+- Clear `threadtrace-demo-v1`, `tt-role`, `tt-auth`, `tt-preferences` and `tt-qr-base` from localStorage to reset the browser demonstration. Remove `.public-passports.local` with the server stopped to reset the published snapshot to the public seed.
 
 ## Visual verification
 
-Verified: TypeScript and production build (`npm run build`), ESLint (`npm run lint`), six relationship/publication tests (`npm test`), and server rendering for 42 routes covering 41 screen experiences plus edit (`npm run smoke`). Home and nested customer routes returned HTTP 200 from the development server. The final dependency installation reported zero vulnerabilities. A targeted minimatch override patches lint tooling; the lint check passes with it.
+Verified: TypeScript and production build (`npm run build`), ESLint (`npm run lint`), 33 tests (`npm test`), and server rendering for 43 routes covering 42 screen experiences plus edit (`npm run smoke`). QR checks cover real image decoding, accepted/rejected passport URLs, image limits, camera cleanup and cancellation, public metadata filtering, HTTP bridge access checks, persistence, unpublishing and service failure handling. Browser checks verified valid gallery QR → product result → public passport, rejected unrelated QR links, unreadable image recovery, a Wi-Fi passport URL without a login, and automatic Wi-Fi label setup. A targeted minimatch override patches lint tooling; the lint check passes with it.
 
-Responsive layouts target desktop, tablet and narrow mobile screens. Browser automation was unavailable, so real-browser visual inspection, camera scanning and end-to-end interaction testing were not performed. Server rendering does not replace those checks. Production build emits harmless annotation warnings from Zod; vendor chunks are separated to keep individual chunks below the default size warning threshold.
+Responsive layouts target desktop, tablet and narrow mobile screens. Physical camera capture and scanning on an actual phone have not been verified; camera lifetime is tested using controlled media/decoder substitutes. Production build emits existing annotation warnings from Zod; vendor chunks are separated to keep individual chunks below the default size warning threshold.

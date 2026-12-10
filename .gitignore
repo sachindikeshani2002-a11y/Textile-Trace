@@ -5,6 +5,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 *.local
+.public-passports.local.tmp
 
 # Environment variables and secrets
 .env
