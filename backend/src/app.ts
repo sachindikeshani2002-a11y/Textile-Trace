@@ -11,9 +11,13 @@ import { createProductRoutes } from './routes/productRoutes.js';
 import { createSupplierRoutes } from './routes/supplierRoutes.js';
 import { createEvidenceRoutes } from './routes/evidenceRoutes.js';
 import { createSupplyChainEventRoutes } from './routes/supplyChainEventRoutes.js';
+import { createPassportManagementRoutes, createPublicPassportRoutes } from './routes/passportRoutes.js';
+import { publicPassportOrigin } from './config/passport.js';
 
 const app = express();
 const allowedOrigins = new Set([env.frontendOrigin]);
+const passportOrigin = publicPassportOrigin(process.env.PUBLIC_PASSPORT_FRONTEND_URL, env.nodeEnv);
+const publicPassportPath = '/api/v1/passports';
 
 if (env.nodeEnv !== 'production') {
   allowedOrigins.add('http://127.0.0.1:5173');
@@ -21,15 +25,15 @@ if (env.nodeEnv !== 'production') {
 }
 
 app.disable('x-powered-by');
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin)) {
-      callback(null, true);
-      return;
-    }
+app.use(cors<express.Request>((req, callback) => {
+  const origin = req.get('Origin');
+  const publicPassportRequest = req.path === publicPassportPath || req.path.startsWith(publicPassportPath + '/');
+  if (!origin || allowedOrigins.has(origin) || (publicPassportRequest && origin === passportOrigin)) {
+    callback(null, { origin: true });
+    return;
+  }
 
-    callback(Object.assign(new Error('Origin is not allowed by CORS.'), { status: 403 }));
-  },
+  callback(Object.assign(new Error('Origin is not allowed by CORS.'), { status: 403 }));
 }));
 app.use('/api/v1/auth', authResponseHeaders);
 app.use('/api/v1/admin', authResponseHeaders);
@@ -42,6 +46,8 @@ const evidenceRoutes = createEvidenceRoutes();
 const productScope = '/api/v1/organisations/:organisationId/products/:productId';
 app.use(productScope, evidenceRoutes);
 app.use(productScope + '/supply-chain-events', createSupplyChainEventRoutes());
+app.use(productScope + '/passport', createPassportManagementRoutes());
+app.use(publicPassportPath, createPublicPassportRoutes(passportOrigin));
 app.use('/api/v1/organisations/:organisationId/products', createProductRoutes());
 app.use('/api/v1/organisations/:organisationId', createSupplierRoutes());
 app.use('/api/v1', createAdministrationRoutes());

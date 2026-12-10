@@ -580,7 +580,8 @@ To verify the real connection separately, run `npm run db:diagnose`. Success inc
 7. Supplier directory and restricted profiles, supplier-approved relationships, and declared material sourcing (implemented).
 8. Evidence and certification management (implemented).
 9. Private supply chain events (implemented).
-10. Later work includes versioned public passports, QR, dashboards, and platform-wide audit logging.
+10. Versioned public passports and QR generation (implemented).
+11. Later work includes dashboards and platform-wide audit logging.
 
 Step 7 does not implement Evidence, Certification, Supply Chain Events, DPP/QR, or Dashboard modules. Frontend changes remain outside this backend work.
 
@@ -707,3 +708,52 @@ Event content is immutable. Void an event with `POST /supply-chain-events/:id/vo
 Writes use a MongoDB transaction. Product and supplier relationship version checks serialize writes with archiving and revocation. An event status and version predicate permits one successful void, and a failed replacement rolls back the original void. Transactions require a replica set or a transaction-capable cluster.
 
 Responses use `Cache-Control: no-store` and explicit event fields. Invalid input returns 400, failed authentication returns 401, denied permissions return 403, missing or out-of-scope resources return 404, and lifecycle conflicts return 409. Default tests use synthetic driver doubles for rollback and concurrency checks. The timeline remains private, with public passport publication, QR, retail/customer events, and frontend integration reserved for later steps.
+
+## Step 10 — Digital Product Passports and QR codes
+
+Each product can have one passport. The database enforces a unique product/manufacturer pair and a globally unique 32-character random public identifier. A draft starts at version 0 and is private. Publish and withdraw each increment the version and record the actor and time. The public identifier stays the same on republish. Product ownership and audit identities come from scoped server records.
+
+### API
+
+Private prefix: `/api/v1/organisations/:organisationId/products/:productId/passport`. All management calls require a bearer JWT, an active manufacturer organisation, and a membership with `manufacturing.manage`. Platform administration grants no implicit access.
+
+| Method | Path relative to private prefix | Behavior |
+| --- | --- | --- |
+| POST | / | Prepare a draft with an empty body or `{}`. Returns 201 on creation or 200 with the existing passport. |
+| GET | / | Retrieve management status, version, identifiers, and publication/withdrawal audit fields. |
+| POST | /preview | Preview the proposed current public fields with an empty body, `{}`, or `{"certificationIds":["507f1f77bcf86cd799439012"]}`. Preview also works before a draft exists. |
+| POST | /publish | Publish a draft or a withdrawn passport after validating the current product and approved content. |
+| POST | /withdraw | Withdraw a published passport. Accepts `{"expectedVersion":1}`. |
+
+| Method | Public path | Behavior |
+| --- | --- | --- |
+| GET | /api/v1/passports/:publicId | Return the currently published public view. |
+| GET | /api/v1/passports/:publicId/qr | Render the public frontend URL as an SVG QR code. |
+
+Public endpoints return 404 for draft, withdrawn, unknown, archived-product, or inactive-manufacturer passports. They share an in-memory limit of 120 requests per minute per socket IP and send `Cache-Control: no-store`. Management mutations return 409 for conflicting state/version or invalid publication data. A malformed identifier or malformed request body returns 400.
+
+### Publication and public data
+
+Example body for the first `POST /publish`:
+
+```json
+{
+  "expectedVersion": 0,
+  "approvePublicFields": true,
+  "certificationIds": ["507f1f77bcf86cd799439012"]
+}
+```
+
+`approvePublicFields` explicitly clears the previewed core field categories for publication. Check the preview before publishing. The server takes a fresh snapshot on every publish, so the snapshot reflects the product at publication time. Publication requires a non-archived product, a valid name, SKU, category, country of manufacture and composition, and an active manufacturer with a valid organisation name. The product revision participates in the publication transaction so concurrent product edits or archiving cannot overwrite the result. Passport updates compare the caller's expected version and the required prior status. To refresh published content, withdraw first and then republish with the new version and approvals.
+
+The public snapshot includes the product name, SKU, category, country of manufacture, declared material names and percentages, and manufacturer name. Certification is opt-in for each claim. Omit `certificationIds` or send an empty array to publish without certifications. A selected claim must be verified, currently valid, issued by an active certifier organisation, and supported by approved evidence belonging to the same product and manufacturer. A public view returns only the selected certification standard, certificate identifier, issuer name, validity dates, and verified status. Each read rechecks the current certification, issuer, and supporting evidence, so revocation, expiry, issuer suspension, or evidence revocation removes the certification from subsequent public responses. The rest of the snapshot stays fixed until republished.
+
+Supplier relationships, sourcing, supply-chain events, evidence records, contact details, product descriptions and images, internal identifiers, review comments, storage details, and user or membership data are excluded from the public DTO. Supplier sourcing and timeline entries require a separate explicit disclosure mechanism. Material composition is a manufacturer declaration. A certification included on the passport does not independently certify the rest of the snapshot.
+
+### QR configuration
+
+Set `PUBLIC_PASSPORT_FRONTEND_URL` to the deployed frontend **origin**, for example `https://passport.example.invalid`. The generated URL is `<origin>/passport/<publicId>`. Use HTTPS outside development. Development permits HTTP for `localhost`, `127.0.0.1`, or `[::1]`. The origin accepts one trailing slash and cannot include credentials, paths, queries, or fragments. A missing configuration leaves JSON passport retrieval available without a frontend URL and returns 503 from the QR endpoint for a published passport. Request host and forwarding headers do not affect the QR payload. The configured origin receives CORS access to public passport routes only, unless it is also configured as the application frontend. To keep printed codes usable, preserve the configured frontend origin or maintain redirects when it changes. This step leaves frontend wiring to the public JSON API for separate work.
+
+### Verification and database setup
+
+Startup initializes the passport collection and its unique indexes before accepting traffic. Publishing uses a transaction and requires a replica set or transaction-capable cluster. The default tests exercise real HTTP middleware, validation and Mongoose queries with synthetic driver doubles. Index enforcement, transaction isolation and competing writes still need validation against an isolated local replica set before production rollout.

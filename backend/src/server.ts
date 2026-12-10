@@ -5,6 +5,7 @@ import { User } from './models/User.js';
 import { Product } from './models/Product.js';
 import { SupplierRelationship } from './models/SupplierRelationship.js';
 import { MaterialSourcing } from './models/MaterialSourcing.js';
+import { DigitalProductPassport } from './models/DigitalProductPassport.js';
 
 async function closeDatabase(): Promise<void> {
   try {
@@ -23,6 +24,7 @@ try {
   await Product.init();
   await SupplierRelationship.init();
   await MaterialSourcing.init();
+  await DigitalProductPassport.init();
   console.log('MongoDB connected.');
 
   const server = app.listen(env.port, () => {
