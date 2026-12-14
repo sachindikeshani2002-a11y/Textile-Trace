@@ -1,9 +1,32 @@
+# Dependencies
 node_modules/
+
+# Build files
 dist/
 .vite/
 *.tsbuildinfo
+*.local
+
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
-# Keep backend source changes visible even when a local Git exclude hides this directory.
+
+# Testing
+test-results/
+coverage/
+
+# Logs
+*.log
+
+# Local scripts
+scripts/.smoke.cjs
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Keep backend source visible
 !/backend/
